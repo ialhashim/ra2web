@@ -386,16 +386,25 @@ class Seat {
 
 // Rescan game windows so seats that are launched, closed or relaunched are picked up without a host restart.
 const SCAN_PS = `
-Add-Type -Namespace U -Name W -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; } [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);'
+Add-Type -Namespace U -Name W -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; } [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd); [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; } [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);'
 [void][U.W]::SetProcessDPIAware()
+$park = PARK_GAMES
 Get-Process gamemd-spawn -ErrorAction SilentlyContinue | ForEach-Object {
   if ([U.W]::IsIconic($_.MainWindowHandle)) { [void][U.W]::ShowWindowAsync($_.MainWindowHandle, 4) } # a minimised window cannot be captured: restore it without stealing focus
   $r = New-Object U.W+RECT; [void][U.W]::GetClientRect($_.MainWindowHandle, [ref]$r)
+  if ($park -and $r.r -gt 100) {
+    # Tuck the game away: only a 12-pixel corner of its picture stays on the main screen, behind the
+    # taskbar. (A window that is completely off the screen is no longer drawn, so it cannot be captured.)
+    $o = New-Object U.W+POINT; [void][U.W]::ClientToScreen($_.MainWindowHandle, [ref]$o)
+    $w = New-Object U.W+RECT; [void][U.W]::GetWindowRect($_.MainWindowHandle, [ref]$w)
+    $x = [U.W]::GetSystemMetrics(0) - 12 - ($o.x - $w.l); $y = [U.W]::GetSystemMetrics(1) - 12 - ($o.y - $w.t)
+    if ($w.l -ne $x -or $w.t -ne $y) { [void][U.W]::SetWindowPos($_.MainWindowHandle, [IntPtr]1, $x, $y, 0, 0, 0x0011) } # to the back, size kept, no focus
+  }
   '{0}|{1}|{2}|{3}|{4}|{5}' -f $_.Id, [int64]$_.MainWindowHandle, $r.r, $r.b, $_.Path, ([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds() }`;
 // One long-lived PowerShell does the scanning (a new process every few seconds cost a CPU spike each
 // time). It prints one batch of lines per pass, ended by a line saying END.
 function scanSeats() {
-  const script = SCAN_PS.replace('Get-Process', 'while ($true) {\nGet-Process') + "\n'END'; [Console]::Out.Flush(); Start-Sleep -Seconds 3 }";
+  const script = SCAN_PS.replace('PARK_GAMES', process.env.RA2WEB_SHOW_GAMES === '1' ? '$false' : '$true').replace('Get-Process', 'while ($true) {\nGet-Process') + "\n'END'; [Console]::Out.Flush(); Start-Sleep -Seconds 3 }";
   const p = spawn('powershell.exe', ['-NoProfile', '-Command', script], { stdio: ['ignore', 'pipe', 'ignore'] });
   children.add(p);
   let out = '', gone = false;
