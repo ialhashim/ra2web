@@ -281,6 +281,14 @@ def ai_job(ev):
             raise OSError("no match running")
         idx, haddr = mine
         res.update(house=idx, ai=seat.is_ai(haddr), defeated=seat.defeated(haddr), frame=seat.frame)
+        if res["defeated"] and ev["t"] != "probe":
+            # A game that is still starting or loading shows a half-filled house, which can look
+            # defeated (seen with eight games starting at once: the host then gave up on the seat for
+            # the whole match). Believe it only from a game that is past its start and running.
+            time.sleep(0.3)
+            if res["frame"] < AI_START or seat.frame == res["frame"] or not seat.defeated(haddr):
+                res.update(defeated=False, wait=True, err="games are still starting")
+                raise OSError(res["err"])
         if ev["t"] == "probe" or res["defeated"]:
             res["ok"] = ev["t"] == "probe"
         elif res["ai"] == bool(ev["on"]):
