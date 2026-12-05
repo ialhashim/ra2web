@@ -57,5 +57,6 @@ Set-Content -Encoding ascii (Join-Path $out 'maps\README.txt') 'Put your own map
 
 $zip = Join-Path $root "dist\$name.zip"
 if (Test-Path $zip) { Remove-Item $zip }
-tar -a -c -f $zip -C (Join-Path $root 'dist') $name
+& "$env:SystemRoot\System32\tar.exe" -a -c -f $zip -C (Join-Path $root 'dist') $name   # Windows' own tar writes zip; one from Git would not
+if ($LASTEXITCODE) { throw 'zip failed' }
 "{0}  ({1:N0} MB)" -f $zip, ((Get-Item $zip).Length / 1MB)
