@@ -571,7 +571,7 @@ wss.on('connection', (ws, req) => {
         return broadcastState();
       }
       case 'release':
-        for (const s of seats.values()) if (s.controller === identity) s.setController(null);
+        for (const s of seats.values()) if (s.controller === identity) { s.setController(null); s.aiNow = true; } // let go on purpose: the computer steps in at once
         return broadcastState();
       case 'idle': // the player's window lost focus: let go of anything held down
         for (const s of seats.values()) if (s.controller === identity) s.releaseInput();

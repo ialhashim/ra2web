@@ -223,7 +223,7 @@ threading.Thread(target=watch_cursors, daemon=True).start()
 # Both answer with a JSON line {"t":..., "id":n, "ok":bool, "ai":bool, ...}. Game memory is only read
 # from here (addresses from the public YRpp headers); the change itself is made inside each game.
 WM_REMOTE_AI = 0x8000 + 0x52B
-AI_LEAD = 45  # frames between sending the order and acting on it (about 0.75 s): time for every game to receive it
+AI_LEAD = 20  # frames between sending the order and acting on it (about a third of a second): time for every game to receive it
 k32 = ctypes.windll.kernel32
 k32.OpenProcess.restype = wintypes.HANDLE
 k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -292,7 +292,7 @@ def ai_job(ev):
                 u.PostMessageW(wintypes.HWND(h), WM_REMOTE_AI, at, idx | (0x100 if ev["on"] else 0))
             end = time.time() + 10
             while min(g.frame for g in games) <= at and time.time() < end:
-                time.sleep(0.05)
+                time.sleep(0.01)
             now = [g.is_ai(g.house(idx)) for g in games]
             res.update(ai=now[0], ok=all(v == bool(ev["on"]) for v in now), at=at)
             if not res["ok"]:
