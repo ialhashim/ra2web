@@ -242,10 +242,10 @@ index 33655c1..ff07d0d 100644
      {
          return 0;
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..81562b2 100644
+index 3555058..34f5782 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,494 @@
+@@ -16,8 +16,546 @@
  #include "versionhelpers.h"
  
  
@@ -456,7 +456,8 @@ index 3555058..81562b2 100644
 +   of the match and block the way for everybody else. A team that has waited AI_TEAM_WAIT frames and
 +   has at least half its members (after twice that time: at least AI_TEAM_MIN) is told to start with what it has - the
 +   game's own "forced active" switch, which also makes the computer stop building for that team.
-+   Younger and emptier teams keep filling up as usual. */
++   Younger and emptier teams keep filling up as usual, and so does any team with a transport in
++   it: its script loads the others into the transport and makes no sense with half of them. */
 +static void remote_ai_start_waiting_teams(BYTE* h, int frame)
 +{
 +    DWORD* tv = YR_TEAMS;
@@ -470,10 +471,41 @@ index 3555058..81562b2 100644
 +        BYTE* force = type && !IsBadReadPtr(type + 0xE4, 4) ? *(BYTE**)(type + 0xE4) : NULL; /* TeamTypeClass::TaskForce */
 +        if (!force || IsBadReadPtr(force, 0xA4 + 6 * 8)) continue;
 +        int want = 0, entries = *(int*)(force + 0x9C);      /* TaskForceClass::CountEntries, then {amount, type} x 6 */
-+        for (int e = 0; e < entries && e < 6; e++) want += *(int*)(force + 0xA4 + e * 8);
++        BOOL carrier = FALSE; /* a unit type that takes passengers: such a team is planned around loading up */
++        for (int e = 0; e < entries && e < 6; e++)
++        {
++            want += *(int*)(force + 0xA4 + e * 8);
++            BYTE* member = *(BYTE**)(force + 0xA8 + e * 8);
++            if (member && !IsBadReadPtr(member + 0x5E0, 4) && *(int*)(member + 0x5E0) > 0) carrier = TRUE; /* TechnoTypeClass::Passengers */
++        }
++        if (carrier) continue;
 +        int have = *(int*)(team + 0x48);                    /* TotalObjects */
 +        int age = frame - *(int*)(team + 0x50);
 +        if (have >= AI_TEAM_MIN && (have * 2 >= want || age >= 2 * AI_TEAM_WAIT)) team[0x77] = 1;
++    }
++}
++
++/* A computer player attacks its "enemy", and it only gets one when somebody makes it angry -
++   usually by attacking it. A house nobody has touched yet (in a team game, the one whose ally takes
++   all the hits) has none, picks almost no attack plans and sits on its money. Give such a house a
++   first enemy the way the game does it itself: a little anger (HouseClass::UpdateAngerNodes) at the
++   next player in line who is not an ally, not out of the game and not a neutral house. Real attacks
++   outweigh that at once, so it only matters until then. */
++static void remote_ai_pick_enemy(BYTE* h, int idx)
++{
++    if (*(int*)(h + 0x5600) != -1) return; /* EnemyHouseIndex */
++    DWORD* hv = YR_HOUSES;
++    int count = (int)hv[4];
++    for (int k = 1; k < count && k < 32; k++)
++    {
++        int other = (idx + k) % count;
++        BYTE* o = ((BYTE**)hv[1])[other];
++        if (!o || IsBadReadPtr(o, 0x250) || o[H_DEFEATED]) continue;
++        if (*(DWORD*)(h + 0x5788) & (1u << other)) continue;              /* Allies */
++        BYTE* type = *(BYTE**)(o + 0x34);
++        if (!type || IsBadReadPtr(type + 0x1A6, 1) || type[0x1A6]) continue; /* HouseTypeClass::MultiplayPassive */
++        ((void(__fastcall*)(void*, void*, int, void*))0x504790)(h, NULL, 1, o);
++        return;
 +    }
 +}
 +
@@ -508,6 +540,7 @@ index 3555058..81562b2 100644
 +        ((void(__fastcall*)(void*, void*, int))0x4F6EC0)(h, NULL, 0);
 +
 +        remote_ai_free_units(h, 1);
++        remote_ai_pick_enemy(h, idx);
 +        g_ai_was[idx].again = YR_FRAME + AI_SWEEP;
 +
 +        /* A house a person has played has no base plan (the list of buildings the computer works
@@ -548,6 +581,24 @@ index 3555058..81562b2 100644
 +    else
 +    {
 +        if (h[H_HUMAN] || !g_ai_was[idx].saved) return; /* only undo our own switch */
++
++        /* Whatever the computer is building at this moment would go on building where the person
++           cannot see it - their sidebar knows nothing about it - and a building would then sit
++           finished and unplaced for good. Cancel it all with the money back, the way the computer
++           does it itself when it drops its production (0x4FE04F): hold, abandon, delete, for every
++           factory of the house, then "producing nothing". The person starts with empty queues. */
++        DWORD* fv = (DWORD*)0xA83E30; /* FactoryClass::Array */
++        for (int i = (int)fv[4] - 1; i >= 0; i--)
++        {
++            if (i >= (int)fv[4]) continue;
++            void** factory = ((void***)fv[1])[i];
++            if (!factory || IsBadReadPtr(factory, 0x74) || ((BYTE**)factory)[0x6C / 4] != h) continue;
++            ((BYTE(__fastcall*)(void*, void*, int))0x4C9E60)(factory, NULL, 1); /* FactoryClass::Suspend */
++            ((BYTE(__fastcall*)(void*))0x4C9FF0)(factory);                      /* FactoryClass::AbandonProduction */
++            ((void(__fastcall*)(void*, void*, int))(*(void***)factory)[8])(factory, NULL, 1);
++        }
++        for (int o = 0x564C; o <= 0x5658; o += 4) *(int*)(h + o) = -1; /* Producing...TypeIndex */
++
 +        h[H_HUMAN] = 1; h[H_INCONTROL] = g_ai_was[idx].incontrol; h[H_PRODUCTION] = g_ai_was[idx].production; h[H_AUTOCREATE] = g_ai_was[idx].autocreate;
 +        *(int*)(h + H_IQ) = g_ai_was[idx].iq; *(int*)(h + H_IQ2) = g_ai_was[idx].iq2;
 +        memcpy(h + 0x184, g_ai_was[idx].handicap, sizeof(g_ai_was[idx].handicap));
@@ -620,6 +671,7 @@ index 3555058..81562b2 100644
 +        {
 +            remote_ai_free_units(h, AI_IDLE_GROUP);
 +            remote_ai_start_waiting_teams(h, frame);
++            remote_ai_pick_enemy(h, i);
 +            g_ai_was[i].again = frame + AI_SWEEP;
 +        }
 +    }
@@ -740,7 +792,7 @@ index 3555058..81562b2 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1369,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1421,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -749,7 +801,7 @@ index 3555058..81562b2 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1413,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1465,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -758,7 +810,7 @@ index 3555058..81562b2 100644
          {
              return 0;
          }
-@@ -981,7 +1467,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1519,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {

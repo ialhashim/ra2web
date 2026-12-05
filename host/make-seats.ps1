@@ -74,6 +74,12 @@ for ($n = $FirstSeat; $n -lt $FirstSeat + $Seats; $n++) {
     $expect = 0x68, 0x14, 0x0F, 0x84, 0x00   # push offset mutexName
     if ($off -lt 0 -or (Compare-Object $bytes[$off..($off + 4)] $expect)) { throw "unexpected gamemd-spawn.exe build; not patching" }
     0xE9, 0x88, 0x00, 0x00, 0x00 | ForEach-Object -Begin { $j = 0 } -Process { $bytes[$off + $j] = $_; $j++ }
+    # Right after that jump every game opens a second, shared mutex and waits up to 30 seconds to own
+    # it. The second game on the PC gets it and keeps it, so the third and every later one sits out
+    # the full 30 seconds before it starts. Wait 0 ms instead (0x6BBF13: push 30000 -> push 0).
+    $wait = $off + (0x6BBF13 - 0x6BBE56)
+    if (Compare-Object $bytes[$wait..($wait + 4)] (0x68, 0x30, 0x75, 0x00, 0x00)) { throw "unexpected gamemd-spawn.exe build; not patching" }
+    $bytes[$wait + 1] = 0; $bytes[$wait + 2] = 0
     [IO.File]::WriteAllBytes($exe, $bytes)
 
     foreach ($d in $junction) {
