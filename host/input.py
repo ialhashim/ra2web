@@ -311,12 +311,36 @@ def ai_job(ev):
     say(res)
 
 
+# Pause: {"t":"freeze","id":n,"pids":[...],"on":true|false} suspends (or resumes) every game of the
+# match in one go. All of them stop within a moment of each other, so when they are released none has
+# run ahead of the others and the match carries on where it stopped.
+def freeze(ev):
+    res = {"t": "freeze", "id": ev.get("id"), "ok": False}
+    try:
+        nt, k32 = ctypes.windll.ntdll, ctypes.windll.kernel32
+        k32.OpenProcess.restype = ctypes.c_void_p
+        handles = [k32.OpenProcess(0x0800, False, int(p)) for p in ev["pids"]]  # PROCESS_SUSPEND_RESUME
+        if all(handles):
+            for h in handles:
+                (nt.NtSuspendProcess if ev["on"] else nt.NtResumeProcess)(ctypes.c_void_p(h))
+            res["ok"] = True
+        for h in handles:
+            if h:
+                k32.CloseHandle(ctypes.c_void_p(h))
+    except Exception as ex:
+        res["err"] = str(ex)
+    return res
+
+
 handler = remote if MODE == "remote" else foreground
 for line in sys.stdin:
     try:
         ev = json.loads(line)
         if ev.get("t") == "track":
             tracked[:] = [int(h) for h in ev["hwnds"]]
+            continue
+        if ev.get("t") == "freeze":
+            say(freeze(ev))
             continue
         if ev.get("t") in ("ai", "probe"):
             threading.Thread(target=ai_job, args=(ev,), daemon=True).start()

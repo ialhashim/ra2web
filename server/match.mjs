@@ -1,0 +1,362 @@
+// Matches: what the CnCNet client does before a game, done by the host instead.
+//   catalog()            maps, game modes, sides, colours and every game option of the installed client
+//   start(settings)      builds one private game folder per seat, writes spawn.ini and the map, starts the games
+//   stop()               closes the games
+//   checkpoints          every autosave of the running match is copied aside; rollback() starts all seats
+//                        again from one of them
+//   pause()/resume()     freezes / releases all games of the match at once
+// All games are started by this process, so they sit under it in the Task Manager tree.
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, execFile } from 'node:child_process';
+
+const SPEEDS = ['Fastest (no cap)', 'Faster (60 FPS)', 'Fast (30 FPS)', 'Medium (20 FPS)', 'Slow (15 FPS)', 'Slower (12 FPS)', 'Slowest (10 FPS)'];
+const SPEED_FPS = [60, 60, 30, 20, 15, 12, 10];
+const ALLY = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'];
+const DIFFICULTY = ['Hard', 'Medium', 'Easy']; // spawn.ini HouseHandicaps: 0 is the hardest
+const KEEP_CHECKPOINTS = 10, KEEP_MATCHES = 6, KEEP_OLD = 2; // a finished match keeps only its last two checkpoints
+
+// ---- ini files (the game's are Latin-1; order of sections and keys is kept) ----
+function parseIni(text) {
+  const ini = new Map(); let cur = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line[0] === ';') continue;
+    const s = /^\[([^\]]+)\]/.exec(line);
+    if (s) { cur = ini.get(s[1]); if (!cur) ini.set(s[1], cur = new Map()); continue; }
+    const eq = line.indexOf('=');
+    if (cur && eq > 0) cur.set(line.slice(0, eq).trim(), line.slice(eq + 1).replace(/\s+;.*$/, '').trim());
+  }
+  return ini;
+}
+const readIni = (file) => { try { return parseIni(fs.readFileSync(file, 'latin1')); } catch { return new Map(); } };
+const iniText = (ini) => [...ini].map(([name, keys]) => `[${name}]\r\n${[...keys].map(([k, v]) => `${k}=${v}`).join('\r\n')}\r\n`).join('\r\n');
+const merge = (into, from) => { for (const [name, keys] of from) { let s = into.get(name); if (!s) into.set(name, s = new Map()); for (const [k, v] of keys) s.set(k, v); } };
+const yes = (v) => /^(true|yes|1)$/i.test(String(v ?? ''));
+// one key in a file that must otherwise stay byte for byte as it is (ddraw.ini, RA2MD.INI)
+function setIniValue(lines, section, key, value) {
+  const out = []; let inside = false, done = false;
+  for (const l of lines) {
+    const s = /^\[(.+)\]\s*$/.exec(l);
+    if (s) { if (inside && !done) { out.push(`${key}=${value}`); done = true; } inside = s[1] === section; }
+    else if (inside && new RegExp(`^\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=`).test(l)) { if (!done) { out.push(`${key}=${value}`); done = true; } continue; }
+    out.push(l);
+  }
+  if (!done) { if (!inside) out.push(`[${section}]`); out.push(`${key}=${value}`); }
+  return out;
+}
+
+export function createMatches({ root, gameDir, log = console.log, onChange = () => {}, freeze = async () => false, basePort = 51234, width = 1280, height = 720 }) {
+  const SEATS = path.join(root, '.seats'), SAVES = path.join(root, '.checkpoints');
+  const game = (...p) => path.join(gameDir, ...p);
+  const seatDir = (n) => path.join(SEATS, `seat${n}`);
+  let cat = null, current = null, busy = false, procs = [];
+
+  // ---- what can be chosen ----
+  function catalog() {
+    if (cat) return cat;
+    const mp = readIni(game('INI', 'MPMaps.ini')), lobby = readIni(game('Resources', 'GameLobbyBase.ini')), opts = readIni(game('Resources', 'GameOptions.ini'));
+    const modes = {};
+    for (const name of (mp.get('GameModes') || new Map()).values()) {
+      const m = mp.get(name) || new Map();
+      modes[name] = { code: m.get('MapCodeIniName') || '', forced: Object.fromEntries(mp.get(m.get('ForcedOptions')) || []), spawn: Object.fromEntries(mp.get(m.get('ForcedSpawnIniOptions')) || []) };
+    }
+    const maps = [];
+    for (const id of (mp.get('MultiMaps') || new Map()).values()) {
+      const m = mp.get(id);
+      if (!m || !fs.existsSync(game(`${id}.map`))) continue;
+      const starts = [];
+      for (let i = 0; i < 8 && m.has(`Waypoint${i}`); i++) { const w = +m.get(`Waypoint${i}`); starts.push({ x: w % 1000, y: Math.floor(w / 1000) }); }
+      const nums = (k) => (m.get(k) || '').split(',').map(Number);
+      maps.push({ id, name: m.get('Description') || path.basename(id), author: m.get('Author') || '', min: +m.get('MinPlayers') || 1, max: Math.min(8, +m.get("MaxPlayers") || 8, starts.length || 8),
+        modes: (m.get('GameModes') || '').split(',').map((x) => x.trim()).filter((x) => modes[x]), starts, size: nums('Size'), local: nums('LocalSize'), preview: fs.existsSync(game(`${id}.png`)) });
+    }
+    maps.sort((a, b) => a.name.localeCompare(b.name));
+    const options = [];
+    for (const [id, o] of lobby) {
+      if (id === 'chkAutoSave') continue; // autosaves are the checkpoints: always on
+      if (/^chk/.test(id) && (o.has('SpawnIniOption') || o.has('CustomIniPath')))
+        options.push({ id, type: 'check', text: o.get('Text') || id.slice(3), def: yes(o.get('Checked')), spawn: o.get('SpawnIniOption') || '', on: o.get('EnabledSpawnIniValue'), off: o.get('DisabledSpawnIniValue'), ini: o.get('CustomIniPath') || '', reversed: yes(o.get('Reversed')) });
+      else if (/^cmb/.test(id) && o.has('SpawnIniOption')) {
+        const items = id === 'cmbGameSpeedCap' ? SPEEDS : (o.get('Items') || '').split(',');
+        options.push({ id, type: 'choice', text: (o.get('OptionName') || id.slice(3)).replace(/:$/, ''), items, labels: o.has('ItemLabels') ? o.get('ItemLabels').split(',') : items,
+          def: id === 'cmbGameSpeedCap' ? 1 : +o.get('DefaultIndex') || 0, mode: o.get('DataWriteMode') || 'String', spawn: o.get('SpawnIniOption') });
+      }
+    }
+    let sides = [];
+    for (const s of opts.values()) if (s.has('Sides')) sides = s.get('Sides').split(',');
+    const colors = [...(opts.get('MPColors') || [])].map(([name, v]) => { const [r, g, b, index] = v.split(',').map(Number); return { name, rgb: [r, g, b], index }; });
+    cat = { maps, modes, options, sides, colors, difficulties: DIFFICULTY, forcedSpawn: Object.fromEntries(opts.get('ForcedSpawnIniOptions') || []) };
+    return cat;
+  }
+  // what the browser needs of it
+  function publicCatalog() {
+    const c = catalog();
+    return { maps: c.maps, modes: Object.keys(c.modes), forced: Object.fromEntries(Object.entries(c.modes).map(([k, v]) => [k, v.forced])),
+      options: c.options.map(({ id, type, text, def, labels }) => ({ id, type, text, def, labels })), sides: c.sides, colors: c.colors, difficulties: c.difficulties };
+  }
+  const previewFile = (id) => (catalog().maps.some((m) => m.id === id && m.preview) ? game(`${id}.png`) : null);
+
+  // ---- settings from the browser -> a complete, checked plan ----
+  function plan(q) {
+    const c = catalog();
+    const map = c.maps.find((m) => m.id === q?.map);
+    if (!map) throw new Error('Pick a map.');
+    const mode = map.modes.includes(q.mode) ? q.mode : map.modes[0];
+    if (!mode) throw new Error('This map has no game mode.');
+    const players = (Array.isArray(q.players) ? q.players : []).slice(0, 8).map((p) => ({
+      kind: p?.kind === 'ai' ? 'ai' : 'seat', computer: !!p?.computer, side: Number.isInteger(p?.side) ? p.side : -1, color: Number.isInteger(p?.color) ? p.color : -1,
+      start: Number.isInteger(p?.start) ? p.start : -1, team: Number.isInteger(p?.team) && p.team >= 1 && p.team <= 4 ? p.team : 0, difficulty: [0, 1, 2].includes(p?.difficulty) ? p.difficulty : 0 }));
+    const seats = players.filter((p) => p.kind === 'seat');
+    if (!seats.length) throw new Error('A match needs at least one seat.');
+    if (players.length < 2) throw new Error('A match needs at least two players.');
+    if (players.length > map.max) throw new Error(`${map.name} has room for ${map.max} players.`);
+    const pick = (free) => free.splice(Math.floor(Math.random() * free.length), 1)[0];
+    const unique = (key, all) => {
+      const used = new Set(), free = () => all.filter((x) => !used.has(x));
+      for (const p of players) { if (!all.includes(p[key]) || used.has(p[key])) p[key] = -1; else used.add(p[key]); }
+      for (const p of players) if (p[key] < 0) { p[key] = pick(free()); used.add(p[key]); }
+    };
+    unique('color', c.colors.map((x) => x.index));
+    unique('start', map.starts.map((_, i) => i));
+    for (const p of players) if (p.side < 0 || p.side >= c.sides.length) p.side = Math.floor(Math.random() * c.sides.length);
+    const ordered = [...seats, ...players.filter((p) => p.kind === 'ai')]; // houses: the seats first, then the built-in computer players
+    const options = {};
+    for (const o of c.options) {
+      let v = q.options?.[o.id];
+      const forced = c.modes[mode].forced[o.id];
+      if (forced !== undefined) v = o.type === 'check' ? yes(forced) : +forced;
+      options[o.id] = o.type === 'check' ? (typeof v === 'boolean' ? v : o.def) : (Number.isInteger(v) && v >= 0 && v < o.items.length ? v : o.def);
+    }
+    return { id: String(Math.floor(Math.random() * 2e9) + 1), map: map.id, mapName: map.name, mode, players: ordered, seats: seats.length, options, created: Date.now() };
+  }
+
+  // ---- files of a plan ----
+  function spawnFiles(pl, load) {
+    const c = catalog(), speed = pl.options.cmbGameSpeedCap ?? 1;
+    const settings = new Map(Object.entries({
+      Scenario: 'spawnmap.ini', UIGameMode: pl.mode, UIMapName: pl.mapName, PlayerCount: pl.seats, AIPlayers: pl.players.length - pl.seats, Seed: pl.id,
+      AutoSurrender: 'False', GameID: 1001, ShortGame: 'True', MCVRedeploy: 'True', MultiEngineer: 'False', AlliesAllowed: 'True', BridgeDestroy: 'True', BuildOffAlly: 'True',
+      Ra2Mode: 'False', Crates: 'False', Credits: 10000, UnitCount: 0, GameSpeed: 1 }));
+    for (const [k, v] of Object.entries(c.forcedSpawn)) settings.set(k, v);
+    for (const [k, v] of Object.entries(c.modes[pl.mode]?.spawn || {})) settings.set(k, v);
+    const code = [];
+    if (c.modes[pl.mode]?.code) code.push(path.join('INI', 'Map Code', c.modes[pl.mode].code));
+    for (const o of c.options) {
+      const v = pl.options[o.id];
+      if (o.type === 'check') {
+        const on = v !== o.reversed;
+        if (o.spawn) settings.set(o.spawn, on ? o.on ?? 'True' : o.off ?? 'False');
+        if (o.ini && on) code.push(o.ini);
+      } else if (o.mode === 'MapCode') code.push(o.items[v]);
+      else settings.set(o.spawn, o.mode === 'Index' ? v : o.mode === 'Boolean' ? (v > 0 ? 'True' : 'False') : o.items[v]);
+    }
+    // what this host needs, whatever the client's files say
+    const fps = SPEED_FPS[speed] || 60;
+    for (const [k, v] of Object.entries({ Bases: 'Yes', Superweapons: 'True', Protocol: 0, FrameSendRate: 2, ReconnectTimeout: 1400, ContinueWithoutHumans: 'True', SkipScoreScreen: 'False',
+      AutoSaveInterval: fps * 60, AutoSaveCount: 5, ShowMPSaveGameButton: 'True' })) settings.set(k, v); // a checkpoint about once a minute
+    if (load) { settings.set('LoadSaveGame', 'Yes'); settings.set('SaveGameName', load); }
+
+    const map = readIni(game(`${pl.map}.map`));
+    for (const f of code) merge(map, readIni(game(f)));
+    const mapText = iniText(map);
+
+    const shared = new Map();
+    const sec = (name) => { let s = shared.get(name); if (!s) shared.set(name, s = new Map()); return s; };
+    pl.players.forEach((p, i) => {
+      sec('SpawnLocations').set(`Multi${i + 1}`, p.start);
+      if (p.kind === 'ai') { sec('HouseHandicaps').set(`Multi${i + 1}`, p.difficulty); sec('HouseCountries').set(`Multi${i + 1}`, p.side); sec('HouseColors').set(`Multi${i + 1}`, p.color); }
+    });
+    pl.players.forEach((p, i) => {
+      if (!p.team) return;
+      const allies = pl.players.map((o, j) => (j !== i && o.team === p.team ? j : -1)).filter((j) => j >= 0);
+      allies.forEach((j, n) => sec(`Multi${i + 1}_Alliances`).set(`HouseAlly${ALLY[n]}`, j));
+    });
+    const spawns = [];
+    for (let n = 1; n <= pl.seats; n++) {
+      const me = pl.players[n - 1], ini = new Map();
+      ini.set('Settings', new Map([['Name', `Seat${n}`], ['Side', me.side], ['IsSpectator', 'False'], ['Color', me.color], ['Port', basePort + n], ...settings]));
+      let o = 1;
+      for (let m = 1; m <= pl.seats; m++) {
+        if (m === n) continue;
+        const p = pl.players[m - 1];
+        ini.set(`Other${o++}`, new Map([['Name', `Seat${m}`], ['Side', p.side], ['IsSpectator', 'False'], ['Color', p.color], ['Ip', '127.0.0.1'], ['Port', basePort + m]]));
+      }
+      merge(ini, shared);
+      spawns.push(iniText(ini));
+    }
+    return { spawns, mapText };
+  }
+
+  // ---- one private game folder per seat: big files are hard links, settings are copies, the game's
+  // own folder is never written to. (The same work as host/make-seats.ps1.) ----
+  const COPY = new Set(['.ini', '.txt', '.log', '.config', '']), SKIP = [/\.sav$/i, /\.doc$/i, /^unins/i, /\.lnk$/i, /^syringe\.log$/i, /^spawn\.ini$/i, /^steam_/i];
+  function patchedExe() {
+    // private copy of the game exe that lets several games run at once (see make-seats.ps1 for the two patches)
+    const b = fs.readFileSync(game('gamemd-spawn.exe'));
+    const pe = b.readInt32LE(0x3C), nsec = b.readUInt16LE(pe + 6), sec = pe + 24 + b.readUInt16LE(pe + 20), rva = 0x6BBE56 - b.readInt32LE(pe + 52);
+    let off = -1;
+    for (let i = 0; i < nsec; i++) { const va = b.readInt32LE(sec + i * 40 + 12), rs = b.readInt32LE(sec + i * 40 + 16), rp = b.readInt32LE(sec + i * 40 + 20); if (rva >= va && rva < va + rs) off = rp + rva - va; }
+    const wait = off + (0x6BBF13 - 0x6BBE56);
+    if (off < 0 || !b.subarray(off, off + 5).equals(Buffer.from([0x68, 0x14, 0x0F, 0x84, 0x00])) || !b.subarray(wait, wait + 5).equals(Buffer.from([0x68, 0x30, 0x75, 0x00, 0x00])))
+      throw new Error('This gamemd-spawn.exe is not the build the host knows; it was not changed.');
+    Buffer.from([0xE9, 0x88, 0x00, 0x00, 0x00]).copy(b, off); b[wait + 1] = 0; b[wait + 2] = 0;
+    return b;
+  }
+  function prepareSeat(n, exe) {
+    const dir = seatDir(n);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of fs.readdirSync(gameDir, { withFileTypes: true })) {
+      if (!f.isFile() || SKIP.some((r) => r.test(f.name)) || /^gamemd-spawn\.exe$/i.test(f.name)) continue;
+      const dst = path.join(dir, f.name);
+      if (COPY.has(path.extname(f.name).toLowerCase())) fs.copyFileSync(game(f.name), dst);
+      else if (!fs.existsSync(dst)) { try { fs.linkSync(game(f.name), dst); } catch { fs.copyFileSync(game(f.name), dst); } }
+    }
+    const exeFile = path.join(dir, 'gamemd-spawn.exe');
+    let same = false; try { same = fs.readFileSync(exeFile).equals(exe); } catch {}
+    if (!same) { fs.rmSync(exeFile, { force: true }); fs.writeFileSync(exeFile, exe); }
+    for (const d of ['Resources', 'INI', 'Maps', 'Taunts', 'RMCache']) if (fs.existsSync(game(d)) && !fs.existsSync(path.join(dir, d))) fs.symlinkSync(game(d), path.join(dir, d), 'junction');
+    for (const d of ['debug', 'Saved Games', 'Screenshots']) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    const edit = (file, section, values) => {
+      let lines = fs.readFileSync(path.join(dir, file), 'latin1').split(/\r?\n/);
+      for (const [k, v] of Object.entries(values)) lines = setIniValue(lines, section, k, v);
+      fs.writeFileSync(path.join(dir, file), lines.join('\r\n'), 'latin1');
+    };
+    edit('ddraw.ini', 'ddraw', { windowed: 'true', fullscreen: 'false', width: '0', height: '0', border: 'true', posX: String(40 + (n - 1) * 60), posY: String(40 + (n - 1) * 60),
+      savesettings: '0', resizable: 'false', noactivateapp: 'true', center_window: '0', maxfps: '60' });
+    edit('RA2MD.INI', 'Video', { ScreenWidth: String(width), ScreenHeight: String(height), 'Video.Windowed': 'True' });
+    edit('RA2MD.INI', 'Debug', { SkipCreateAppMutex: 'True' });
+    const dll = path.join(root, '.build', 'cnc-ddraw', 'bin', 'Release', 'ddraw.dll'); // the patched cnc-ddraw (host/build-ddraw.ps1)
+    if (fs.existsSync(dll)) fs.copyFileSync(dll, path.join(dir, 'ddraw.dll'));
+    for (const f of fs.readdirSync(dir)) if (/^SYNC\d*\.TXT$/i.test(f) || f === 'ra2web-ai.log') fs.rmSync(path.join(dir, f), { force: true });
+  }
+
+  const taskkill = (args) => new Promise((done) => execFile('taskkill', args, () => done()));
+  async function closeGames() {
+    for (const p of procs) try { p.kill(); } catch {}
+    procs = [];
+    await taskkill(['/F', '/IM', 'gamemd-spawn.exe']); await taskkill(['/F', '/IM', 'Syringe.exe']);
+    await new Promise((r) => setTimeout(r, 1500)); // the files of a game stay locked for a moment after it is gone
+  }
+  function launch(n) {
+    const dir = seatDir(n);
+    const env = { ...process.env, CNC_DDRAW_REMOTE_INPUT: '1', CNC_DDRAW_REMOTE_CURSOR: '1', CNC_DDRAW_REMOTE_VIDEO: '60', CNC_DDRAW_DSOUND_DEVICE: process.env.RA2WEB_AUDIO_DEVICE ?? 'Steam Streaming Speakers' };
+    const p = spawn(path.join(dir, 'Syringe.exe'), ['-i=Ares.dll', '-i=CnCNet-Spawner.dll', '-i=Phobos.dll', 'gamemd-spawn.exe', '--args="-SPAWN -LOG -CD"'],
+      { cwd: dir, env, stdio: 'ignore', windowsVerbatimArguments: true });
+    p.on('error', (e) => log(`seat${n}: could not start the game (${e.message})`));
+    p.on('exit', () => { procs = procs.filter((x) => x !== p); });
+    procs.push(p);
+  }
+
+  // ---- checkpoints ----
+  const matchDir = (id) => path.join(SAVES, String(id).replace(/[^0-9]/g, ''));
+  const readJson = (f, none) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return none; } };
+  const cpName = (k) => `SVGM_${String(k).padStart(3, '0')}.NET`;
+  function listCheckpoints(id) {
+    const dir = matchDir(id), out = [];
+    let names = []; try { names = fs.readdirSync(dir); } catch {}
+    for (const f of names) { const m = /^cp(\d+)$/.exec(f); const meta = m && readJson(path.join(dir, f, 'meta.json')); if (meta) out.push({ index: +m[1], at: meta.at, minutes: meta.minutes }); }
+    return out.sort((a, b) => a.index - b.index);
+  }
+  function recentMatches() {
+    let ids = []; try { ids = fs.readdirSync(SAVES); } catch {}
+    return ids.map((id) => readJson(path.join(SAVES, id, 'match.json'))).filter(Boolean).sort((a, b) => b.created - a.created)
+      .map((pl) => ({ id: pl.id, mapName: pl.mapName, mode: pl.mode, seats: pl.seats, players: pl.players.length, created: pl.created, checkpoints: listCheckpoints(pl.id) }));
+  }
+  function prune() {
+    const all = recentMatches();
+    all.forEach((m, i) => {
+      if (current && m.id === current.plan.id) return;
+      if (i >= KEEP_MATCHES || !m.checkpoints.length) return fs.rmSync(matchDir(m.id), { recursive: true, force: true });
+      for (const c of m.checkpoints.slice(0, -KEEP_OLD)) fs.rmSync(path.join(matchDir(m.id), `cp${c.index}`), { recursive: true, force: true });
+    });
+  }
+  // Each game writes its own save at the same moment of the match; a checkpoint is complete when every seat has it.
+  function collect() {
+    if (!current || busy || current.paused) return;
+    const pl = current.plan, saved = (n) => path.join(seatDir(n), 'Saved Games');
+    let names = []; try { names = fs.readdirSync(saved(1)); } catch { return; }
+    let changed = false;
+    for (const f of names) {
+      const m = /^SVGM_(\d+)\.NET$/i.exec(f); if (!m) continue;
+      const k = +m[1], dst = path.join(matchDir(pl.id), `cp${k}`);
+      if (k <= current.base || fs.existsSync(path.join(dst, 'meta.json'))) continue;
+      const files = []; let ready = true;
+      for (let n = 1; n <= pl.seats; n++) { try { const st = fs.statSync(path.join(saved(n), f)); if (Date.now() - st.mtimeMs < 2500) ready = false; files.push(path.join(saved(n), f)); } catch { ready = false; } }
+      if (!ready) continue;
+      try {
+        fs.mkdirSync(dst, { recursive: true });
+        files.forEach((src, i) => fs.copyFileSync(src, path.join(dst, `seat${i + 1}.NET`)));
+        fs.writeFileSync(path.join(dst, 'meta.json'), JSON.stringify({ at: Date.now(), minutes: Math.round((current.minutes0 + (Date.now() - current.started - current.pausedMs) / 60000) * 10) / 10 }));
+        changed = true;
+      } catch (e) { log(`checkpoint ${k}: ${e.message}`); fs.rmSync(dst, { recursive: true, force: true }); continue; }
+      // the seat folders keep only their newest save, or an hour of play fills the disk
+      for (let n = 1; n <= pl.seats; n++) for (const g of fs.readdirSync(saved(n))) { const o = /^SVGM_(\d+)\.NET$/i.exec(g); if (o && +o[1] < k) fs.rmSync(path.join(saved(n), g), { force: true }); }
+    }
+    if (changed) {
+      const all = listCheckpoints(pl.id);
+      for (const c of all.slice(0, -KEEP_CHECKPOINTS)) fs.rmSync(path.join(matchDir(pl.id), `cp${c.index}`), { recursive: true, force: true });
+      onChange();
+    }
+  }
+  setInterval(collect, 3000).unref?.();
+
+  // ---- start, roll back, stop, pause ----
+  async function run(pl, load) { // load: { index, minutes } of a checkpoint, or nothing for a new match
+    if (busy) throw new Error('The host is already starting a match.');
+    busy = true;
+    try {
+      const files = spawnFiles(pl, load ? cpName(load.index) : null);
+      await closeGames();
+      current = null; onChange();
+      const exe = patchedExe();
+      fs.mkdirSync(matchDir(pl.id), { recursive: true });
+      fs.writeFileSync(path.join(matchDir(pl.id), 'match.json'), JSON.stringify(pl));
+      if (load) for (const c of listCheckpoints(pl.id)) if (c.index > load.index) fs.rmSync(path.join(matchDir(pl.id), `cp${c.index}`), { recursive: true, force: true }); // what came after it never happened
+      for (let n = 1; n <= pl.seats; n++) {
+        prepareSeat(n, exe);
+        const dir = seatDir(n), saved = path.join(dir, 'Saved Games');
+        for (const f of fs.readdirSync(saved)) fs.rmSync(path.join(saved, f), { force: true });
+        if (load) fs.copyFileSync(path.join(matchDir(pl.id), `cp${load.index}`, `seat${n}.NET`), path.join(saved, cpName(load.index)));
+        fs.writeFileSync(path.join(dir, 'spawn.ini'), files.spawns[n - 1], 'latin1');
+        fs.writeFileSync(path.join(dir, 'spawnmap.ini'), files.mapText, 'latin1');
+      }
+      current = { plan: pl, started: Date.now(), paused: false, pausedAt: 0, pausedMs: 0, base: load ? load.index : -1, minutes0: load ? load.minutes || 0 : 0, loaded: load ? load.index : null };
+      for (let n = 1; n <= pl.seats; n++) launch(n);
+      log(load ? `match ${pl.id}: back to checkpoint ${load.index} (${pl.mapName}, ${pl.seats} seats)` : `match ${pl.id}: ${pl.mapName}, ${pl.mode}, ${pl.seats} seats + ${pl.players.length - pl.seats} built-in computer players`);
+      prune();
+    } finally { busy = false; onChange(); }
+  }
+  const start = (settings) => run(plan(settings));
+  async function rollback(id, index) {
+    const pl = readJson(path.join(matchDir(id), 'match.json'));
+    const cp = pl && listCheckpoints(pl.id).find((c) => c.index === index);
+    if (!cp) throw new Error('That checkpoint is no longer there.');
+    await run(pl, cp);
+  }
+  async function stop() {
+    if (busy) return;
+    busy = true;
+    try { await closeGames(); current = null; prune(); } finally { busy = false; onChange(); }
+  }
+  async function pause(on) {
+    if (!current || busy || current.paused === on) return;
+    if (!(await freeze(on))) throw new Error(on ? 'The games could not be paused.' : 'The games could not be resumed.');
+    if (!current) return;
+    current.paused = on;
+    if (on) current.pausedAt = Date.now(); else current.pausedMs += Date.now() - current.pausedAt;
+    log(on ? 'match paused' : 'match resumed');
+    onChange();
+  }
+  // a match the host did not start (seats launched by hand) or that ended: nothing to manage
+  function gamesGone() { if (current && !busy && Date.now() - current.started > 20000) { current = null; prune(); onChange(); } }
+
+  function state() {
+    const cur = current && { id: current.plan.id, mapName: current.plan.mapName, mode: current.plan.mode, seats: current.plan.seats, players: current.plan.players.length,
+      started: current.started, paused: current.paused, loaded: current.loaded,
+      slots: current.plan.players.map((p) => ({ kind: p.kind, computer: p.computer, side: p.side, color: p.color, start: p.start, team: p.team, difficulty: p.difficulty })) };
+    return { busy, current: cur, recent: recentMatches() };
+  }
+  const seatPlan = (n) => (current && current.plan.players[n - 1]) || null;
+  return { publicCatalog, previewFile, start, stop, rollback, pause, state, seatPlan, gamesGone, get current() { return current; }, get busy() { return busy; } };
+}

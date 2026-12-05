@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 import { WebSocketServer } from 'ws';
 import nodeDataChannel from 'node-datachannel';
+import { createMatches } from './match.mjs';
 import { AccessToken } from 'livekit-server-sdk';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -475,11 +476,13 @@ function seatsFound(out) {
           const ns = new Seat(info); seats.set(n, ns); changed = true;
           const owner = owners[n]; // give the seat back to whoever was playing it
           if (owner && ![...seats.values()].some((o) => o.controller === owner)) { ns.controller = owner; ns.autoAI = true; if (!connected(owner) && !releaseTimers.has(owner)) holdSeatFor(owner, 90_000); }
+          if (matches.seatPlan(+n)?.computer && !ns.controller) { ns.autoAI = true; ns.aiNow = true; } // set up as a computer seat
           ns.syncVideo(); console.log(`seat${n}: found (pid ${info.pid}, ${info.w}x${info.h})`);
         }
         else if (s.info.hwnd !== info.hwnd || s.info.w !== info.w || s.info.h !== info.h) { s.info = info; s.stopVideo(); s.stopAudio(); s.syncVideo(); changed = true; }
       }
-      matchesOver();
+      if (!matches.current?.paused) matchesOver();
+      if (!found.size) matches.gamesGone();
       if (changed) { broadcastState(); trackCursors(); }
     }
   }
@@ -487,7 +490,7 @@ function seatsFound(out) {
 
 function stateMsg() {
   const people = [...new Map([...clients].map((c) => [c.identity, { id: pub(c.identity), name: c.name }])).values()];
-  return JSON.stringify({ t: 'state', now: Date.now(), people, invite: publicUrl ? `${publicUrl}/?code=${session.code}` : '', seats: [...seats.values()].sort((a, b) => a.info.seat - b.info.seat).map((s) => ({
+  return JSON.stringify({ t: 'state', now: Date.now(), people, match: matches.state(), invite: publicUrl ? `${publicUrl}/?code=${session.code}` : '', seats: [...seats.values()].sort((a, b) => a.info.seat - b.info.seat).map((s) => ({
     seat: s.info.seat, w: s.info.w, h: s.info.h, started: s.info.started, controller: pub(s.controller), controllerName: names.get(s.controller) || null, watchers: s.watchers().length,
     ai: s.ai === true, auto: s.autoAI, aiOff: s.aiOff, away: !!s.controller && !connected(s.controller) })) });
 }
@@ -503,6 +506,29 @@ setInterval(() => {
     for (const c of s.watchers()) if (c.fast.readyState === 1) c.fast.send(m);
   }
 }, 33);
+
+// ---- matches: set up in the browser, started by this process, with checkpoints and pause (match.mjs) ----
+const GAME_DIR = process.env.RA2WEB_GAME_DIR || 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Command & Conquer Red Alert II';
+const matches = createMatches({
+  root: ROOT, gameDir: GAME_DIR, onChange: () => broadcastState(),
+  // pause: every game of the match is frozen at the same instant (and released the same way), so none of them misses the others
+  freeze: async (on) => { const pids = [...seats.values()].map((s) => s.info.pid); if (!pids.length) return false; const r = await askInjector({ t: 'freeze', pids, on }); return !!r.ok; },
+});
+async function matchCommand(c, e) {
+  const tell = (o) => { if (c.ws.readyState === 1) c.ws.send(JSON.stringify({ t: 'matchResult', op: e.op, ...o })); };
+  try {
+    if (e.op === 'start') {
+      console.log(`${c.name} starts a match`);
+      for (const k of Object.keys(owners)) delete owners[k]; saveOwners(); // a new match: nobody has a seat yet (a checkpoint keeps them)
+      await matches.start(e.settings);
+    }
+    else if (e.op === 'stop') { console.log(`${c.name} ends the match`); await matches.stop(); }
+    else if (e.op === 'pause' || e.op === 'resume') await matches.pause(e.op === 'pause');
+    else if (e.op === 'rollback') { console.log(`${c.name} goes back to a checkpoint`); await matches.rollback(String(e.match || ''), Number(e.index)); }
+    else return;
+    tell({ ok: true });
+  } catch (err) { tell({ ok: false, error: String(err.message || err) }); }
+}
 
 // ---- http ----
 const attempts = new Map();
@@ -540,6 +566,16 @@ const server = http.createServer(async (req, res) => {
       livekitUrl: lkCloud ? lkCloud.url : remote ? '' : `ws://${host}:${LK_PORT}`,
       livekitToken: await lkToken(pub(identity), name, { canPublish: true, canSubscribe: true }),
     });
+  }
+  if (req.method === 'GET' && (url.pathname === '/api/catalog' || url.pathname === '/api/preview')) {
+    if (!safeEq(url.searchParams.get('sig') || '', sign(url.searchParams.get('id') || ''))) { res.writeHead(403); return res.end(); }
+    try {
+      if (url.pathname === '/api/catalog') { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end(JSON.stringify(matches.publicCatalog())); }
+      const file = matches.previewFile(url.searchParams.get('map') || '');
+      if (!file) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=86400' });
+      return res.end(fs.readFileSync(file));
+    } catch (err) { console.error('catalog:', err.message); res.writeHead(500); return res.end(); }
   }
   const cm = /^\/cursor\/(\d+)$/.exec(url.pathname); // cursor art dumped by the game itself (see ddraw patch)
   if (req.method === 'GET' && cm) {
@@ -630,6 +666,7 @@ wss.on('connection', (ws, req) => {
     switch (e.t) {
       case 'ping': return (via || c.fast).send(JSON.stringify({ t: 'pong', id: e.id }));
       case 'rtc': return directOffer(c, e, (m) => onMessage(m, null));
+      case 'match': return void matchCommand(c, e);
       case 'watch': {
         const prev = seats.get(c.watch), next = seats.get(String(e.seat));
         c.watch = next ? next.info.seat : null;
@@ -708,5 +745,5 @@ startInjector();
 scanSeats();
 startTunnel();
 setInterval(() => { if (!clients.size && rotateCodeIfOld()) broadcastState(); }, 3600_000);
-setInterval(() => { for (const s of seats.values()) s.syncAI(); }, 2000);
+setInterval(() => { if (!matches.current?.paused && !matches.busy) for (const s of seats.values()) s.syncAI(); }, 2000);
 console.log(lkCloud ? `voice: LiveKit Cloud (${lkCloud.url})` : 'voice: local LiveKit (LAN only; add livekit-cloud.json for internet friends)');

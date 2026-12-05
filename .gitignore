@@ -9,3 +9,4 @@ __pycache__/
 .session.json
 livekit-cloud.json
 .state.json
+.checkpoints/
