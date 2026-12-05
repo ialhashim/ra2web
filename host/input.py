@@ -223,6 +223,7 @@ threading.Thread(target=watch_cursors, daemon=True).start()
 # Both answer with a JSON line {"t":..., "id":n, "ok":bool, "ai":bool, ...}. Game memory is only read
 # from here (addresses from the public YRpp headers); the change itself is made inside each game.
 WM_REMOTE_AI = 0x8000 + 0x52B
+AI_START = 60  # no switch before this frame: the games of a match do not all start at the same moment
 AI_LEAD = 20  # frames between sending the order and acting on it (about a third of a second): time for every game to receive it
 k32 = ctypes.windll.kernel32
 k32.OpenProcess.restype = wintypes.HANDLE
@@ -287,7 +288,13 @@ def ai_job(ev):
         else:
             hwnds = [int(h) for h in ev["all"]]
             games += [Game(h) for h in hwnds if h != int(ev["hwnd"])]
-            at = max(g.frame for g in games) + AI_LEAD
+            # Every game of the match must be past its start and in step with the others, or some of
+            # them would miss the switch and the match falls out of sync. Not yet: the host asks again.
+            frames = [g.frame if g.my_house() else 0 for g in games]
+            if min(frames) < AI_START or max(frames) - min(frames) > AI_LEAD // 2:
+                res.update(wait=True, err="games are still starting")
+                raise OSError(res["err"])
+            at = max(frames) + AI_LEAD
             for h in hwnds:
                 u.PostMessageW(wintypes.HWND(h), WM_REMOTE_AI, at, idx | (0x100 if ev["on"] else 0))
             end = time.time() + 10

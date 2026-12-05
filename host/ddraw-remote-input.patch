@@ -242,10 +242,10 @@ index 33655c1..ff07d0d 100644
      {
          return 0;
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..7c30ec5 100644
+index 3555058..81562b2 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,431 @@
+@@ -16,8 +16,494 @@
  #include "versionhelpers.h"
  
  
@@ -326,7 +326,11 @@ index 3555058..7c30ec5 100644
 +
 +static struct { int frame; int house; int ai; } g_ai_todo[8];
 +static int g_ai_todo_n;
-+static struct { BOOL saved; int iq, iq2; BYTE production, autocreate, incontrol; BYTE handicap[0x1D0 - 0x184]; int team_delay[3]; } g_ai_was[32];
++static struct { BOOL saved; int iq, iq2; BYTE production, autocreate, incontrol; BYTE handicap[0x1D0 - 0x184]; int team_delay[3]; int again; } g_ai_was[32];
++#define AI_SWEEP 900       /* frames between two looks at the idle units of a computer-played house */
++#define AI_IDLE_GROUP 8    /* that many idle fighters make a group worth sending */
++#define AI_TEAM_WAIT 3600   /* frames a team may wait for its last members (a minute or two) */
++#define AI_TEAM_MIN 3       /* a team smaller than this is not worth sending early */
 +
 +static void remote_ai_log(const char* what, int house, int ai, int want, int frame)
 +{
@@ -406,6 +410,73 @@ index 3555058..7c30ec5 100644
 +    return EXCEPTION_CONTINUE_SEARCH;
 +}
 +
++/* Units that belong to no team - everything a person built, the members of the teams disbanded
++   when a person took the house back, and the survivors of the computer's own finished teams - count
++   as "free to be recruited". The computer then believes its new teams are already staffed and
++   builds nothing for them, but these teams do not recruit, so they wait forever and block every
++   other attack plan. And the free units themselves only stand around: over time they pile up and
++   clog the base.
++   So the free units are taken off that list, and those that are armed and standing guard are sent
++   to hunt the enemy - at a takeover all of them, afterwards (every AI_SWEEP frames while the computer
++   has the house) only when at least AI_IDLE_GROUP have gathered, so they leave as a group instead of
++   trickling out one by one. Units in a team, also one that is still being filled, are never
++   touched: the computer's own planning goes on as before. Harvesters, units on the move or in a
++   fight, passengers, unarmed units and aircraft are left alone. */
++static BOOL remote_ai_idle_fighter(BYTE* unit, DWORD kind)
++{
++    int mission = *(int*)(unit + 0xAC);    /* MissionClass::CurrentMission: 5 guard, 11 area guard */
++    if (kind == 0x7E22A4 || unit[0x81] /* InLimbo */ || (mission != 5 && mission != 11)) return FALSE;
++    BYTE* type = *(BYTE**)(unit + (kind == 0x7EB058 ? 0x6C0 : 0x6C4));
++    return type && !IsBadReadPtr(type + 0x898, 4) && *(void**)(type + 0x898); /* TechnoTypeClass: primary weapon */
++}
++
++static void remote_ai_free_units(BYTE* h, int min_group)
++{
++    DWORD* tv = (DWORD*)0xA8EC78; /* TechnoClass::Array */
++    for (int pass = 0, idle = 0; pass < 2; pass++)
++    {
++        if (pass && idle < min_group) break;
++        for (int t = 0; t < (int)tv[4]; t++)
++        {
++            BYTE* unit = ((BYTE**)tv[1])[t];
++            if (!unit || IsBadWritePtr(unit, 0x5D8) || *(BYTE**)(unit + 0x21C) != h) continue;
++            DWORD kind = *(DWORD*)unit; /* infantry, vehicle or aircraft: the kinds that can be in a team */
++            if (kind != 0x7EB058 && kind != 0x7F5C70 && kind != 0x7E22A4) continue;
++            if (*(void**)(unit + 0x5D4)) continue; /* FootClass::Team */
++            if (!pass) { unit[0x421] = 0; unit[0x422] = 0; idle += remote_ai_idle_fighter(unit, kind); } /* TechnoClass::RecruitableA, RecruitableB */
++            else if (remote_ai_idle_fighter(unit, kind))
++                ((BYTE(__fastcall*)(void*, void*, int, int))(*(void***)unit)[0x1E8 / 4])(unit, NULL, 15, 0); /* QueueMission(Hunt) */
++        }
++    }
++}
++
++/* The other way units pile up: a team that never gets complete. The computer keeps its members
++   waiting in the base until the last one is built, and when it cannot build that one (no money for
++   it, the factory it needs is gone, a plan it cannot finish) a dozen units stand there for the rest
++   of the match and block the way for everybody else. A team that has waited AI_TEAM_WAIT frames and
++   has at least half its members (after twice that time: at least AI_TEAM_MIN) is told to start with what it has - the
++   game's own "forced active" switch, which also makes the computer stop building for that team.
++   Younger and emptier teams keep filling up as usual. */
++static void remote_ai_start_waiting_teams(BYTE* h, int frame)
++{
++    DWORD* tv = YR_TEAMS;
++    for (int i = 0; i < (int)tv[4]; i++)
++    {
++        BYTE* team = ((BYTE**)tv[1])[i];
++        if (!team || IsBadWritePtr(team, 0x84) || *(BYTE**)(team + 0x2C) != h) continue;
++        if (team[0x77] || team[0x78]) continue;             /* IsForcedActive, IsHasBeen: already on its way */
++        if (frame - *(int*)(team + 0x50) < AI_TEAM_WAIT) continue; /* CreationFrame */
++        BYTE* type = *(BYTE**)(team + 0x24);
++        BYTE* force = type && !IsBadReadPtr(type + 0xE4, 4) ? *(BYTE**)(type + 0xE4) : NULL; /* TeamTypeClass::TaskForce */
++        if (!force || IsBadReadPtr(force, 0xA4 + 6 * 8)) continue;
++        int want = 0, entries = *(int*)(force + 0x9C);      /* TaskForceClass::CountEntries, then {amount, type} x 6 */
++        for (int e = 0; e < entries && e < 6; e++) want += *(int*)(force + 0xA4 + e * 8);
++        int have = *(int*)(team + 0x48);                    /* TotalObjects */
++        int age = frame - *(int*)(team + 0x50);
++        if (have >= AI_TEAM_MIN && (have * 2 >= want || age >= 2 * AI_TEAM_WAIT)) team[0x77] = 1;
++    }
++}
++
 +static void remote_ai_apply(int idx, int ai)
 +{
 +    static BOOL noted;
@@ -436,31 +507,8 @@ index 3555058..7c30ec5 100644
 +        memcpy(g_ai_was[idx].team_delay, h + 0x5798, sizeof(g_ai_was[idx].team_delay)); /* TeamDelayTimer */
 +        ((void(__fastcall*)(void*, void*, int))0x4F6EC0)(h, NULL, 0);
 +
-+        /* Units that belong to no team - everything a person built, and the members of the teams
-+           disbanded when a person took the house back - count as "free to be recruited". The
-+           computer then believes its new teams are already staffed and builds nothing for them, but
-+           these teams do not recruit, so they wait forever and block every other attack plan.
-+           Take the free units off that list, so the computer builds its teams from scratch, as it
-+           does in a match it played from the start. The free units that are armed and standing
-+           guard are sent to hunt the enemy instead of idling in the base for the rest of the match;
-+           harvesters, units on the move or in a fight, passengers, unarmed units and aircraft are
-+           left alone. */
-+        DWORD* tv = (DWORD*)0xA8EC78; /* TechnoClass::Array */
-+        for (int t = 0; t < (int)tv[4]; t++)
-+        {
-+            BYTE* unit = ((BYTE**)tv[1])[t];
-+            if (!unit || IsBadWritePtr(unit, 0x5D8) || *(BYTE**)(unit + 0x21C) != h) continue;
-+            DWORD kind = *(DWORD*)unit; /* infantry, vehicle or aircraft: the kinds that can be in a team */
-+            if (kind != 0x7EB058 && kind != 0x7F5C70 && kind != 0x7E22A4) continue;
-+            if (*(void**)(unit + 0x5D4)) continue; /* FootClass::Team */
-+            unit[0x421] = 0; unit[0x422] = 0;      /* TechnoClass::RecruitableA, RecruitableB */
-+
-+            int mission = *(int*)(unit + 0xAC);    /* MissionClass::CurrentMission: 5 guard, 11 area guard */
-+            if (kind == 0x7E22A4 || unit[0x81] /* InLimbo */ || (mission != 5 && mission != 11)) continue;
-+            BYTE* type = *(BYTE**)(unit + (kind == 0x7EB058 ? 0x6C0 : 0x6C4));
-+            if (!type || IsBadReadPtr(type + 0x898, 4) || !*(void**)(type + 0x898)) continue; /* TechnoTypeClass: primary weapon */
-+            ((BYTE(__fastcall*)(void*, void*, int, int))(*(void***)unit)[0x1E8 / 4])(unit, NULL, 15, 0); /* QueueMission(Hunt) */
-+        }
++        remote_ai_free_units(h, 1);
++        g_ai_was[idx].again = YR_FRAME + AI_SWEEP;
 +
 +        /* A house a person has played has no base plan (the list of buildings the computer works
 +           through): the game writes one only for houses that start as computer players. Without it
@@ -504,6 +552,7 @@ index 3555058..7c30ec5 100644
 +        *(int*)(h + H_IQ) = g_ai_was[idx].iq; *(int*)(h + H_IQ2) = g_ai_was[idx].iq2;
 +        memcpy(h + 0x184, g_ai_was[idx].handicap, sizeof(g_ai_was[idx].handicap));
 +        memcpy(h + 0x5798, g_ai_was[idx].team_delay, sizeof(g_ai_was[idx].team_delay));
++        g_ai_was[idx].again = 0;
 +        h[0x1FC] = 1; /* RecheckTechTree, as after any new building: the player's sidebar catches up with what the computer built */
 +
 +        /* Disband the computer's teams of this house (delete, as the game does when a team is done:
@@ -559,8 +608,22 @@ index 3555058..7c30ec5 100644
 +void remote_ai_tick(void)
 +{
 +    remote_dump_tick(YR_FRAME);
-+    if (!g_ai_todo_n) return;
 +    int frame = YR_FRAME;
++    for (int i = 0; i < 32; i++)
++    {
++        if (!g_ai_was[i].again || frame < g_ai_was[i].again) continue;
++        DWORD* hv = YR_HOUSES;
++        BYTE* h = frame == g_ai_was[i].again && i < (int)hv[4] ? ((BYTE**)hv[1])[i] : NULL; /* a frame this game skipped: leave it */
++        if (!h) remote_ai_log("MISSED sweep", i, 1, g_ai_was[i].again, frame);
++        g_ai_was[i].again = 0;
++        if (h && !IsBadWritePtr(h, 0x5800) && !h[H_HUMAN] && !h[H_DEFEATED])
++        {
++            remote_ai_free_units(h, AI_IDLE_GROUP);
++            remote_ai_start_waiting_teams(h, frame);
++            g_ai_was[i].again = frame + AI_SWEEP;
++        }
++    }
++    if (!g_ai_todo_n) return;
 +    for (int i = 0; i < g_ai_todo_n; )
 +    {
 +        if (frame < g_ai_todo[i].frame) { i++; continue; }
@@ -677,7 +740,7 @@ index 3555058..7c30ec5 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1306,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1369,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -686,7 +749,7 @@ index 3555058..7c30ec5 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1350,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1413,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -695,7 +758,7 @@ index 3555058..7c30ec5 100644
          {
              return 0;
          }
-@@ -981,7 +1404,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1467,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {

@@ -293,8 +293,12 @@ class Seat {
       const want = !this.attended() && this.autoAI && (this.aiNow || now - this.idleSince >= AI_GRACE);
       if (want === this.ai) return;
       const all = [...seats.values()].filter((o) => o.info.match === this.info.match).map((o) => o.info.hwnd);
+      // The switch must reach every game of the match, or they fall out of sync. While the match is
+      // starting, some of its games may not be found yet or not be running yet: wait for all of them.
+      if (all.length < this.info.players) { this.aiRetry = now + 3000; return; }
       const r = await askInjector({ t: 'ai', hwnd: this.info.hwnd, all, on: want });
       if (!here()) return;
+      if (r.wait) { this.aiRetry = Date.now() + 3000; return; }
       if (typeof r.ai === 'boolean') this.ai = r.ai;
       if (r.ok) { this.aiFails = 0; console.log(`seat${this.info.seat}: ${this.ai ? 'computer player took over' : 'back in human hands'} (house ${r.house}, frame ${r.at ?? r.frame})`); }
       else {
@@ -403,7 +407,8 @@ function scanSeats() {
   });
 }
 // Games launched together share the Seed in their spawn.ini: that is "the same match".
-function matchOf(exe) { try { return /^Seed=(.*)$/m.exec(fs.readFileSync(path.join(path.dirname(exe), 'spawn.ini'), 'utf8'))[1].trim(); } catch { return 'unknown'; } }
+function spawnValue(exe, key, none) { try { return new RegExp(`^${key}=(.*)$`, 'm').exec(fs.readFileSync(path.join(path.dirname(exe), 'spawn.ini'), 'utf8'))[1].trim(); } catch { return none; } }
+function matchOf(exe) { return spawnValue(exe, 'Seed', 'unknown'); }
 function seatsFound(out) {
   {
     {
@@ -413,7 +418,7 @@ function seatsFound(out) {
         const m = exe && /seat(\d+)/i.exec(exe);
         if (!m || !Number(hwnd)) continue;
         const old = seats.get(m[1]);
-        if (Number(w) > 100) found.set(m[1], { seat: m[1], pid: +pid, hwnd: +hwnd, w: +w & ~1, h: +h & ~1, started: +started || 0, match: matchOf(exe) });
+        if (Number(w) > 100) found.set(m[1], { seat: m[1], pid: +pid, hwnd: +hwnd, w: +w & ~1, h: +h & ~1, started: +started || 0, match: matchOf(exe), players: +spawnValue(exe, 'PlayerCount', 0) || 0 });
         else if (old && old.info.pid === +pid) found.set(m[1], old.info); // minimised for a moment: same game, keep the seat as it is
       }
       let changed = false;
