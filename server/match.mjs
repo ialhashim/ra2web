@@ -256,7 +256,8 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
       savesettings: '0', resizable: 'false', noactivateapp: 'true', center_window: '0', maxfps: '60' });
     edit('RA2MD.INI', 'Video', { ScreenWidth: String(sizeOf(n)[0]), ScreenHeight: String(sizeOf(n)[1]), 'Video.Windowed': 'True' });
     edit('RA2MD.INI', 'Debug', { SkipCreateAppMutex: 'True' });
-    const dll = path.join(root, '.build', 'cnc-ddraw', 'bin', 'Release', 'ddraw.dll'); // the patched cnc-ddraw (host/build-ddraw.ps1)
+    const shipped = path.join(root, 'bin', 'ddraw.dll'); // a packaged copy brings it; from source it is built by host/build-ddraw.ps1
+    const dll = fs.existsSync(shipped) ? shipped : path.join(root, '.build', 'cnc-ddraw', 'bin', 'Release', 'ddraw.dll');
     if (fs.existsSync(dll)) fs.copyFileSync(dll, path.join(dir, 'ddraw.dll'));
     for (const f of fs.readdirSync(dir)) if (/^SYNC\d*\.TXT$/i.test(f) || f === 'ra2web-ai.log') fs.rmSync(path.join(dir, f), { force: true });
   }
@@ -372,7 +373,10 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
       prune();
     } finally { busy = false; onChange(); }
   }
-  const start = (settings) => run(plan(settings));
+  const start = (settings) => {
+    if (!fs.existsSync(game('gamemd-spawn.exe'))) throw new Error(`The game was not found in "${gameDir}". Set "gameDir" in ra2web.json on the host.`);
+    return run(plan(settings));
+  };
   async function rollback(id, index) {
     const pl = readJson(path.join(matchDir(id), 'match.json'));
     const cp = pl && listCheckpoints(pl.id).find((c) => c.index === index);

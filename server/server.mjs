@@ -20,7 +20,14 @@ import { createMatches } from './match.mjs';
 import { AccessToken } from 'livekit-server-sdk';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = Number(process.env.PORT || 8787);
+// A packaged copy (host/package.ps1) brings its own programs in "bin": node, ffmpeg, the input
+// injector, the audio capture and the patched ddraw.dll. From source they come from the machine.
+const BIN = path.join(ROOT, 'bin');
+if (fs.existsSync(BIN)) process.env.PATH = `${BIN};${process.env.PATH}`;
+const packaged = (name, other) => (fs.existsSync(path.join(BIN, name)) ? path.join(BIN, name) : other);
+// ra2web.json next to the folders: { "gameDir": "..." } and anything else that would be an RA2WEB_ variable
+let config = {}; try { config = JSON.parse(fs.readFileSync(path.join(ROOT, 'ra2web.json'), 'utf8')) || {}; } catch { /* none */ }
+const PORT = Number(process.env.PORT || config.port || 8787);
 const LK_PORT = Number(process.env.LK_PORT || 7880);
 const FPS = Number(process.env.RA2WEB_FPS || 60);
 const BITRATE = process.env.RA2WEB_BITRATE || '5M';
@@ -161,7 +168,8 @@ function askInjector(o) {
   });
 }
 function startInjector() {
-  const p = spawn('python', ['-I', path.join(ROOT, 'host', 'input.py'), 'remote'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const exe = packaged('ra2web-input.exe', '');
+  const p = exe ? spawn(exe, ['remote'], { stdio: ['pipe', 'pipe', 'inherit'] }) : spawn('python', ['-I', path.join(ROOT, 'host', 'input.py'), 'remote'], { stdio: ['pipe', 'pipe', 'inherit'] });
   injector = p; children.add(p);
   let out = '', gone = false;
   const again = (why) => { if (gone) return; gone = true; children.delete(p); if (injector === p) injector = null; console.error(`input injector stopped (${why}) - restarting`); setTimeout(startInjector, 1500); };
@@ -212,7 +220,7 @@ function holdSeatFor(identity, ms) { // release the seat unless its player (re)c
 // Bytes a viewer may have queued before frames are skipped: about 0.75 s of their chosen bitrate, so a
 // slow link falls behind by at most that instead of drifting seconds late. Looser right after a (re)start.
 const backlogLimit = (c) => (Date.now() < c.lenientUntil ? 4_000_000 : Math.max(200_000, c.q * 1000 / 8 * 0.75));
-const AUDIOCAP = path.join(ROOT, 'host', 'audiocap', 'target', 'release', 'audiocap.exe');
+const AUDIOCAP = packaged('audiocap.exe', path.join(ROOT, 'host', 'audiocap', 'target', 'release', 'audiocap.exe'));
 const AUD = Buffer.from([0, 0, 1, 9]);
 const findAud = (b, from) => { const i = b.indexOf(AUD, from); return i < 0 ? -1 : i > 0 && b[i - 1] === 0 ? i - 1 : i; };
 // 'key' | 'delta' | null (no picture data, e.g. a lone delimiter when encoder and filter both add one)
@@ -525,7 +533,8 @@ setInterval(() => {
 }, 33);
 
 // ---- matches: set up in the browser, started by this process, with checkpoints and pause (match.mjs) ----
-const GAME_DIR = process.env.RA2WEB_GAME_DIR || 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Command & Conquer Red Alert II';
+const GAME_DIR = process.env.RA2WEB_GAME_DIR || config.gameDir || 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Command & Conquer Red Alert II';
+if (!fs.existsSync(path.join(GAME_DIR, 'gamemd-spawn.exe'))) console.error(`The game was not found in "${GAME_DIR}" (no gamemd-spawn.exe). Put its folder into ra2web.json as "gameDir"; until then no match can start.`);
 const matches = createMatches({
   root: ROOT, gameDir: GAME_DIR, onChange: () => broadcastState(),
   // pause: every game of the match is frozen at the same instant (and released the same way), so none of them misses the others
@@ -833,7 +842,10 @@ wss.on('connection', (ws, req) => {
   ws.on('error', () => {});
 });
 
-server.listen(PORT, () => console.log(`ra2web host: http://localhost:${PORT}/?code=${session.code}   (session code ${session.code}, encoder ${ENCODER})`));
+server.listen(PORT, () => {
+  console.log(`ra2web host: http://localhost:${PORT}/?code=${session.code}   (session code ${session.code}, encoder ${ENCODER})`);
+  if (process.env.RA2WEB_OPEN === '1') execFile('cmd', ['/c', 'start', '', `http://localhost:${PORT}/?code=${session.code}`], () => {}); // the launcher of a packaged copy: show the page
+});
 startInjector();
 scanSeats();
 startTunnel();

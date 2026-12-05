@@ -13,3 +13,5 @@ livekit-cloud.json
 maps/
 .prefs.json
 .sizes.json
+dist/
+ra2web.json
