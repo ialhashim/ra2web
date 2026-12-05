@@ -242,10 +242,10 @@ index 33655c1..ff07d0d 100644
      {
          return 0;
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..349ac1c 100644
+index 3555058..d39029b 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,358 @@
+@@ -16,8 +16,393 @@
  #include "versionhelpers.h"
  
  
@@ -425,6 +425,41 @@ index 3555058..349ac1c 100644
 +        int max_iq = YR_RULES ? *(int*)(YR_RULES + 0x1434) : 5; /* RulesClass::MaxIQLevels */
 +        h[H_HUMAN] = 0; h[H_INCONTROL] = 0; h[H_PRODUCTION] = 1; h[H_AUTOCREATE] = 1;
 +        *(int*)(h + H_IQ) = max_iq; *(int*)(h + H_IQ2) = max_iq;
++
++        /* A house a person has played has no base plan (the list of buildings the computer works
++           through): the game writes one only for houses that start as computer players. Without it
++           the computer builds nothing. Write it now, the way the game does it itself (0x5051B4). */
++        if (*(int*)(h + 0x5714) == 0) /* HouseClass::Base.BaseNodes.Count */
++        {
++            int* mutex = (int*)0xA8E7AC, was = *mutex;
++            *mutex = 0;
++            ((void(__fastcall*)(void*, void*))0x5054B0)(h, NULL); /* HouseClass::GenerateAIBuildList */
++            *mutex = was;
++
++            /* The fresh plan starts from nothing ("first, a construction yard"). Tick off what the
++               house already has, building by building, or the computer waits forever to build a
++               second construction yard. A plan entry is 16 bytes: building type, cell, placed. */
++            BYTE* nodes = *(BYTE**)(h + 0x5704 + 4);
++            int count = *(int*)(h + 0x5714);
++            DWORD* bv = (DWORD*)0xA8EB40; /* BuildingClass::Array */
++            for (int b = 0; b < (int)bv[4]; b++)
++            {
++                BYTE* bld = ((BYTE**)bv[1])[b];
++                if (!bld || IsBadReadPtr(bld, 0x524) || *(BYTE**)(bld + 0x21C) != h || bld[0x81] /* InLimbo */) continue;
++                BYTE* type = *(BYTE**)(bld + 0x520);
++                if (!type || IsBadReadPtr(type + 0xDF8, 4)) continue;
++                int index = *(int*)(type + 0xDF8); /* BuildingTypeClass::ArrayIndex */
++                for (int n = 0; n < count && nodes && !IsBadWritePtr(nodes + n * 16, 16); n++)
++                {
++                    BYTE* node = nodes + n * 16;
++                    if (*(int*)node != index || node[8]) continue;
++                    *(short*)(node + 4) = (short)(*(int*)(bld + 0x9C) / 256); /* cell of the building */
++                    *(short*)(node + 6) = (short)(*(int*)(bld + 0xA0) / 256);
++                    node[8] = 1;
++                    break;
++                }
++            }
++        }
 +    }
 +    else
 +    {
@@ -604,7 +639,7 @@ index 3555058..349ac1c 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1233,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1268,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -613,7 +648,7 @@ index 3555058..349ac1c 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1277,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1312,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -622,7 +657,7 @@ index 3555058..349ac1c 100644
          {
              return 0;
          }
-@@ -981,7 +1331,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1366,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {
