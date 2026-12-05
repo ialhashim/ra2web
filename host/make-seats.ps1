@@ -5,6 +5,7 @@ param(
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Command & Conquer Red Alert II",
     [string]$SeatsDir = (Join-Path $PSScriptRoot "..\.seats"),
     [int]$Seats = 2,
+    [int]$FirstSeat = 1,   # number of the first seat folder; a second match can run beside the first (e.g. -FirstSeat 3)
     [int]$Width = 1280,
     [int]$Height = 720,
     [int]$BasePort = 51234,
@@ -40,7 +41,7 @@ function Set-IniValue([string[]]$lines, [string]$section, [string]$key, [string]
     return $out.ToArray()
 }
 
-for ($n = 1; $n -le $Seats; $n++) {
+for ($n = $FirstSeat; $n -lt $FirstSeat + $Seats; $n++) {
     $seat = Join-Path $SeatsDir "seat$n"
     New-Item -ItemType Directory -Force $seat | Out-Null
 
@@ -86,7 +87,7 @@ for ($n = 1; $n -le $Seats; $n++) {
     # --- spawn.ini: direct UDP peers on loopback, no tunnel ---
     $s = @(
         '[Settings]', "Name=Seat$n", 'Scenario=spawnmap.ini', 'UIGameMode=Standard', 'UIMapName=Spike',
-        "PlayerCount=$Seats", "Side=$(($n - 1) % 9)", 'IsSpectator=False', "Color=$($n - 1)",
+        "PlayerCount=$Seats", "Side=$(($n - $FirstSeat) % 9)", 'IsSpectator=False', "Color=$($n - $FirstSeat)",
         "AIPlayers=$AIPlayers", "Seed=$Seed", 'AutoSurrender=False', 'FrameSendRate=2', 'Protocol=0',
         'GameID=1001', "Port=$($BasePort + $n)", 'ShortGame=True', 'MCVRedeploy=True', 'MultiEngineer=False',
         'AlliesAllowed=True', 'BridgeDestroy=True', 'BuildOffAlly=True', 'Ra2Mode=False', 'Crates=False',
@@ -95,9 +96,9 @@ for ($n = 1; $n -le $Seats; $n++) {
         'ContinueWithoutHumans=True', 'SkipScoreScreen=True', ''
     )
     $o = 1
-    for ($m = 1; $m -le $Seats; $m++) {
+    for ($m = $FirstSeat; $m -lt $FirstSeat + $Seats; $m++) {
         if ($m -eq $n) { continue }
-        $s += "[Other$o]", "Name=Seat$m", "Side=$(($m - 1) % 9)", 'IsSpectator=False', "Color=$($m - 1)",
+        $s += "[Other$o]", "Name=Seat$m", "Side=$(($m - $FirstSeat) % 9)", 'IsSpectator=False', "Color=$($m - $FirstSeat)",
               'Ip=127.0.0.1', "Port=$($BasePort + $m)", ''
         $o++
     }

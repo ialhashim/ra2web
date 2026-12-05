@@ -188,6 +188,15 @@ def foreground(h, e):
 # Cursor shape: the patched cnc-ddraw publishes the game's current cursor frame (+1) as a window
 # property. {"t":"track","hwnds":[...]} selects the windows; changes are printed as JSON lines.
 tracked = []
+out_lock = threading.Lock()
+
+
+def say(obj):
+    with out_lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+
 u.GetPropW.restype = ctypes.c_void_p
 u.GetPropW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
 
@@ -199,8 +208,7 @@ def watch_cursors():
             f = u.GetPropW(h, "ra2web.cur") or 0
             if f and last.get(h) != f:
                 last[h] = f
-                sys.stdout.write(json.dumps({"hwnd": h, "f": f - 1}) + "\n")
-                sys.stdout.flush()
+                say({"hwnd": h, "f": f - 1})
         for h in [h for h in last if h not in tracked]:
             del last[h]
         time.sleep(0.008)
@@ -208,12 +216,103 @@ def watch_cursors():
 
 threading.Thread(target=watch_cursors, daemon=True).start()
 
+# Computer player takes over a seat's house, or hands it back (see WM_REMOTE_AI in the cnc-ddraw
+# patch). Every game of the match is told the same future frame, and makes the switch on it.
+#   {"t":"ai","id":n,"hwnd":seat window,"all":[every window of the match],"on":true|false}
+#   {"t":"probe","id":n,"hwnd":seat window}
+# Both answer with a JSON line {"t":..., "id":n, "ok":bool, "ai":bool, ...}. Game memory is only read
+# from here (addresses from the public YRpp headers); the change itself is made inside each game.
+WM_REMOTE_AI = 0x8000 + 0x52B
+AI_LEAD = 45  # frames between sending the order and acting on it (about 0.75 s): time for every game to receive it
+k32 = ctypes.windll.kernel32
+k32.OpenProcess.restype = wintypes.HANDLE
+k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+k32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+
+class Game:
+    def __init__(self, hwnd):
+        pid = wintypes.DWORD()
+        self.hwnd = hwnd
+        u.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+        self.h = k32.OpenProcess(0x0010 | 0x1000, False, pid.value)  # read memory, query
+        if not self.h:
+            raise OSError("cannot open the game process")
+
+    def read(self, addr, n):
+        buf = ctypes.create_string_buffer(n)
+        if not k32.ReadProcessMemory(self.h, addr, buf, n, None):
+            raise OSError("cannot read game memory")
+        return buf.raw
+
+    def i32(self, addr):
+        return int.from_bytes(self.read(addr, 4), "little", signed=True)
+
+    frame = property(lambda self: self.i32(0xA8ED84))
+
+    def my_house(self):  # (index, address) of the house this game's own player has; None before a match
+        h = self.i32(0xA83D4C) & 0xFFFFFFFF
+        return (self.i32(h + 0x30), h) if h else None
+
+    def house(self, idx):  # every game has the same houses in the same order
+        items, count = self.i32(0xA80228 + 4) & 0xFFFFFFFF, self.i32(0xA80228 + 0x10)
+        return self.i32(items + 4 * idx) & 0xFFFFFFFF if 0 <= idx < count else 0
+
+    def is_ai(self, haddr):
+        return self.read(haddr + 0x1EC, 1)[0] == 0
+
+    def defeated(self, haddr):
+        return self.read(haddr + 0x1F5, 1)[0] != 0
+
+    def close(self):
+        k32.CloseHandle(self.h)
+
+
+def ai_job(ev):
+    res = {"t": ev["t"], "id": ev.get("id"), "ok": False}
+    games = []
+    try:
+        seat = Game(int(ev["hwnd"]))
+        games.append(seat)
+        mine = seat.my_house()
+        if not mine:
+            raise OSError("no match running")
+        idx, haddr = mine
+        res.update(house=idx, ai=seat.is_ai(haddr), defeated=seat.defeated(haddr), frame=seat.frame)
+        if ev["t"] == "probe" or res["defeated"]:
+            res["ok"] = ev["t"] == "probe"
+        elif res["ai"] == bool(ev["on"]):
+            res["ok"] = True
+        else:
+            hwnds = [int(h) for h in ev["all"]]
+            games += [Game(h) for h in hwnds if h != int(ev["hwnd"])]
+            at = max(g.frame for g in games) + AI_LEAD
+            for h in hwnds:
+                u.PostMessageW(wintypes.HWND(h), WM_REMOTE_AI, at, idx | (0x100 if ev["on"] else 0))
+            end = time.time() + 10
+            while min(g.frame for g in games) <= at and time.time() < end:
+                time.sleep(0.05)
+            now = [g.is_ai(g.house(idx)) for g in games]
+            res.update(ai=now[0], ok=all(v == bool(ev["on"]) for v in now), at=at)
+            if not res["ok"]:
+                res["err"] = "games did not all switch" if min(g.frame for g in games) > at else "game is not advancing"
+    except Exception as ex:
+        res["err"] = str(ex)
+    for g in games:
+        g.close()
+    say(res)
+
+
 handler = remote if MODE == "remote" else foreground
 for line in sys.stdin:
     try:
         ev = json.loads(line)
         if ev.get("t") == "track":
             tracked[:] = [int(h) for h in ev["hwnds"]]
+            continue
+        if ev.get("t") in ("ai", "probe"):
+            threading.Thread(target=ai_job, args=(ev,), daemon=True).start()
             continue
         handler(int(ev["hwnd"]), ev)
     except Exception as ex:  # keep the injector alive on bad input

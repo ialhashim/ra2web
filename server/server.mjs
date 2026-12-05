@@ -23,6 +23,7 @@ const LK_PORT = Number(process.env.LK_PORT || 7880);
 const FPS = Number(process.env.RA2WEB_FPS || 60);
 const BITRATE = process.env.RA2WEB_BITRATE || '5M';
 const KEY_SECONDS = Number(process.env.RA2WEB_KEYFRAME_SECONDS || 2);
+const AI_GRACE = Number(process.env.RA2WEB_AI_GRACE_SECONDS || 10) * 1000; // how long a seat may stand empty before the computer plays it
 const AUDIO_BITRATE = process.env.RA2WEB_AUDIO_BITRATE || '96k';
 const rand = (n, alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789') =>
   Array.from(crypto.randomBytes(n), (b) => alphabet[b % alphabet.length]).join('');
@@ -145,6 +146,14 @@ async function lkToken(identity, name, grants) {
 let injector = null;
 const inject = (o) => { if (injector && injector.stdin.writable) injector.stdin.write(JSON.stringify(o) + '\n'); };
 const trackCursors = () => inject({ t: 'track', hwnds: [...seats.values()].map((s) => s.info.hwnd) });
+const asks = new Map(); let askId = 0; // questions to the injector that get an answer line back
+function askInjector(o) {
+  return new Promise((resolve) => {
+    const id = ++askId, done = (r) => { clearTimeout(timer); asks.delete(id); resolve(r); };
+    const timer = setTimeout(() => done({ ok: false, err: 'no answer' }), 15000);
+    asks.set(id, done); inject({ ...o, id });
+  });
+}
 function startInjector() {
   const p = spawn('python', ['-I', path.join(ROOT, 'host', 'input.py'), 'remote'], { stdio: ['pipe', 'pipe', 'inherit'] });
   injector = p; children.add(p);
@@ -155,7 +164,8 @@ function startInjector() {
     out += d; let i;
     while ((i = out.indexOf('\n')) >= 0) {
       let e; try { e = JSON.parse(out.slice(0, i)); } catch { e = null; } out = out.slice(i + 1);
-      if (e) for (const s of seats.values()) if (s.info.hwnd === e.hwnd) { s.cur.f = e.f; s.curDirty = true; }
+      if (e && e.id && asks.has(e.id)) asks.get(e.id)(e);
+      else if (e) for (const s of seats.values()) if (s.info.hwnd === e.hwnd) { s.cur.f = e.f; s.curDirty = true; }
     }
   });
   trackCursors();
@@ -176,7 +186,7 @@ function holdSeatFor(identity, ms) { // release the seat unless its player (re)c
   clearTimeout(releaseTimers.get(identity));
   releaseTimers.set(identity, setTimeout(() => {
     releaseTimers.delete(identity);
-    for (const s of seats.values()) if (s.controller === identity) s.setController(null); // TODO: hand the house to the AI
+    for (const s of seats.values()) if (s.controller === identity) s.setController(null);
     for (const n of Object.keys(owners)) if (owners[n] === identity) delete owners[n];
     saveOwners(); broadcastState();
   }, ms));
@@ -256,12 +266,52 @@ class VideoStream {
 }
 
 class Seat {
-  constructor(info) { this.info = info; this.controller = null; this.streams = new Map(); this.audioStop = null; this.audio = null; this.request = null; this.requestAt = 0; this.declined = new Map(); this.cur = { f: 0, x: 0, y: 0 }; this.curDirty = false; this.held = { keys: new Set(), btns: new Set() }; }
+  constructor(info) { this.info = info; this.controller = null; this.streams = new Map(); this.audioStop = null; this.audio = null; this.request = null; this.requestAt = 0; this.declined = new Map(); this.cur = { f: 0, x: 0, y: 0 }; this.curDirty = false; this.held = { keys: new Set(), btns: new Set() };
+    this.ai = null; this.autoAI = false; this.aiNow = false; this.aiBusy = false; this.aiOff = false; this.aiFails = 0; this.aiRetry = 0; this.idleSince = 0; }
+  // ---- computer player. A seat somebody has played is never left standing: when its player is gone
+  // (disconnected, or let go of the seat) for AI_GRACE, the game's own computer player takes the house
+  // over, and hands it back the moment a person takes the seat - the same player returning, or a
+  // friend who joins mid-game. The switch is made inside every game of the match on the same frame
+  // (see WM_REMOTE_AI in the cnc-ddraw patch), so the match stays in sync.
+  //   ai      what the game says: true = computer has the house (null = not known yet)
+  //   autoAI  computer should play whenever nobody is at the seat
+  attended() { return !!this.controller && connected(this.controller); }
+  async syncAI() {
+    if (this.aiBusy || this.aiOff) return;
+    const now = Date.now(), here = () => seats.get(this.info.seat) === this;
+    if (now < this.aiRetry) return;
+    if (this.attended()) this.idleSince = 0; else if (!this.idleSince) this.idleSince = now;
+    this.aiBusy = true;
+    try {
+      if (this.ai === null) { // first look, also after a host restart: the game knows who has the house
+        const r = await askInjector({ t: 'probe', hwnd: this.info.hwnd });
+        if (!here()) return;
+        if (!r.ok) { this.aiRetry = now + 5000; return; } // still loading
+        this.ai = !!r.ai; if (r.ai) this.autoAI = true;
+        broadcastState();
+      }
+      const want = !this.attended() && this.autoAI && (this.aiNow || now - this.idleSince >= AI_GRACE);
+      if (want === this.ai) return;
+      const all = [...seats.values()].filter((o) => o.info.match === this.info.match).map((o) => o.info.hwnd);
+      const r = await askInjector({ t: 'ai', hwnd: this.info.hwnd, all, on: want });
+      if (!here()) return;
+      if (typeof r.ai === 'boolean') this.ai = r.ai;
+      if (r.ok) { this.aiFails = 0; console.log(`seat${this.info.seat}: ${this.ai ? 'computer player took over' : 'back in human hands'} (house ${r.house}, frame ${r.at ?? r.frame})`); }
+      else {
+        this.aiRetry = Date.now() + 15000;
+        if (r.defeated || ++this.aiFails >= 3) this.aiOff = true; // house is out of the game, or these games cannot do it
+        console.error(`seat${this.info.seat}: computer player switch failed (${r.defeated ? 'house defeated' : r.err})${this.aiOff ? ' - giving up for this game' : ''}`);
+      }
+      broadcastState();
+    } finally { this.aiBusy = false; }
+  }
   // Every change of player goes through here: whatever the previous player was holding down is let go
   // first, otherwise the game keeps scrolling or dragging with nobody at the controls.
   setController(identity) {
     if (this.controller === identity) return;
     this.releaseInput(); this.controller = identity; this.request = null;
+    if (identity) { this.autoAI = true; this.aiNow = false; } // played once: the computer covers for them from now on
+    setTimeout(() => this.syncAI(), 0);
     if (identity) owners[this.info.seat] = identity; else delete owners[this.info.seat];
     saveOwners();
   }
@@ -352,6 +402,8 @@ function scanSeats() {
     while ((i = out.indexOf('END')) >= 0) { const batch = out.slice(0, i); out = out.slice(i + 3); seatsFound(batch); }
   });
 }
+// Games launched together share the Seed in their spawn.ini: that is "the same match".
+function matchOf(exe) { try { return /^Seed=(.*)$/m.exec(fs.readFileSync(path.join(path.dirname(exe), 'spawn.ini'), 'utf8'))[1].trim(); } catch { return 'unknown'; } }
 function seatsFound(out) {
   {
     {
@@ -361,7 +413,7 @@ function seatsFound(out) {
         const m = exe && /seat(\d+)/i.exec(exe);
         if (!m || !Number(hwnd)) continue;
         const old = seats.get(m[1]);
-        if (Number(w) > 100) found.set(m[1], { seat: m[1], pid: +pid, hwnd: +hwnd, w: +w & ~1, h: +h & ~1, started: +started || 0 });
+        if (Number(w) > 100) found.set(m[1], { seat: m[1], pid: +pid, hwnd: +hwnd, w: +w & ~1, h: +h & ~1, started: +started || 0, match: matchOf(exe) });
         else if (old && old.info.pid === +pid) found.set(m[1], old.info); // minimised for a moment: same game, keep the seat as it is
       }
       let changed = false;
@@ -371,7 +423,7 @@ function seatsFound(out) {
         if (!s) {
           const ns = new Seat(info); seats.set(n, ns); changed = true;
           const owner = owners[n]; // give the seat back to whoever was playing it
-          if (owner && ![...seats.values()].some((o) => o.controller === owner)) { ns.controller = owner; if (!connected(owner) && !releaseTimers.has(owner)) holdSeatFor(owner, 90_000); }
+          if (owner && ![...seats.values()].some((o) => o.controller === owner)) { ns.controller = owner; ns.autoAI = true; if (!connected(owner) && !releaseTimers.has(owner)) holdSeatFor(owner, 90_000); }
           ns.syncVideo(); console.log(`seat${n}: found (pid ${info.pid}, ${info.w}x${info.h})`);
         }
         else if (s.info.hwnd !== info.hwnd || s.info.w !== info.w || s.info.h !== info.h) { s.info = info; s.stopVideo(); s.stopAudio(); s.syncVideo(); changed = true; }
@@ -384,7 +436,8 @@ function seatsFound(out) {
 function stateMsg() {
   const people = [...new Map([...clients].map((c) => [c.identity, { id: pub(c.identity), name: c.name }])).values()];
   return JSON.stringify({ t: 'state', now: Date.now(), people, invite: publicUrl ? `${publicUrl}/?code=${session.code}` : '', seats: [...seats.values()].sort((a, b) => a.info.seat - b.info.seat).map((s) => ({
-    seat: s.info.seat, w: s.info.w, h: s.info.h, started: s.info.started, controller: pub(s.controller), controllerName: names.get(s.controller) || null, watchers: s.watchers().length })) });
+    seat: s.info.seat, w: s.info.w, h: s.info.h, started: s.info.started, controller: pub(s.controller), controllerName: names.get(s.controller) || null, watchers: s.watchers().length,
+    ai: s.ai === true, auto: s.autoAI, aiOff: s.aiOff, away: !!s.controller && !connected(s.controller) })) });
 }
 function broadcastState() { const m = stateMsg(); for (const c of clients) if (c.ws.readyState === 1) c.ws.send(m); }
 
@@ -511,6 +564,12 @@ wss.on('connection', (ws, req) => {
         for (const o of here) o.ws.send(reply);
         return broadcastState();
       }
+      case 'ai': { // let the computer play an empty seat, or stop it (anyone may, while nobody has the seat)
+        const s = seats.get(String(e.seat));
+        if (!s || s.controller || s.aiOff) return;
+        s.autoAI = !!e.on; s.aiNow = !!e.on; s.aiRetry = 0; s.syncAI();
+        return broadcastState();
+      }
       case 'release':
         for (const s of seats.values()) if (s.controller === identity) s.setController(null);
         return broadcastState();
@@ -540,4 +599,5 @@ startInjector();
 scanSeats();
 startTunnel();
 setInterval(() => { if (!clients.size && rotateCodeIfOld()) broadcastState(); }, 3600_000);
+setInterval(() => { for (const s of seats.values()) s.syncAI(); }, 2000);
 console.log(lkCloud ? `voice: LiveKit Cloud (${lkCloud.url})` : 'voice: local LiveKit (LAN only; add livekit-cloud.json for internet friends)');

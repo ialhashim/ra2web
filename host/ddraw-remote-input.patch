@@ -1,8 +1,8 @@
 diff --git a/inc/wndproc.h b/inc/wndproc.h
-index 4af4f7e..615d829 100644
+index 4af4f7e..04106f0 100644
 --- a/inc/wndproc.h
 +++ b/inc/wndproc.h
-@@ -11,6 +11,13 @@
+@@ -11,6 +11,19 @@
  #define WM_TOGGLE_MAXIMIZE WM_APP+118
  #define WM_RESTORE_STYLE WM_APP+119
  
@@ -11,6 +11,12 @@ index 4af4f7e..615d829 100644
 +   Local mouse/keyboard is ignored and the real cursor is never locked or read. */
 +#define WM_REMOTE_INPUT (WM_APP+0x52A)
 +extern BOOL g_remote_input;
++/* ra2web: hand a house to the computer player or back to a human. Posted by the host agent to
++   EVERY game of the match with the same values: wParam = game frame to act on,
++   lParam = house index | (1 = computer, 0 = human) << 8. All games act at the top of that same
++   frame, so the match stays in sync. */
++#define WM_REMOTE_AI (WM_APP+0x52B)
++void remote_ai_tick(void);
 +extern BYTE g_remote_keys[256];
 +
  #define IDT_TIMER_LEAVE_BNET 541287654
@@ -184,7 +190,7 @@ index 46aca13..598ec26 100644
          return;
  
 diff --git a/src/winapi_hooks.c b/src/winapi_hooks.c
-index 33655c1..0b33925 100644
+index 33655c1..ff07d0d 100644
 --- a/src/winapi_hooks.c
 +++ b/src/winapi_hooks.c
 @@ -30,6 +30,17 @@ BOOL WINAPI fake_GetCursorPos(LPPOINT lpPoint)
@@ -205,7 +211,17 @@ index 33655c1..0b33925 100644
      POINT pt, realpt;
  
      if (!real_GetCursorPos(&pt))
-@@ -945,6 +956,9 @@ HDC WINAPI fake_BeginPaint(HWND hWnd, LPPAINTSTRUCT lpPaint)
+@@ -798,6 +809,9 @@ BOOL WINAPI fake_PeekMessageA(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT w
+     if (g_ddraw.ref && (!hWnd || hWnd == g_ddraw.hwnd))
+         g_ddraw.last_msg_pull_tick = timeGetTime();
+ 
++    if (g_remote_input)
++        remote_ai_tick();
++
+     BOOL result = real_PeekMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg);
+     if (result)
+     {
+@@ -945,6 +959,9 @@ HDC WINAPI fake_BeginPaint(HWND hWnd, LPPAINTSTRUCT lpPaint)
  
  SHORT WINAPI fake_GetKeyState(int nVirtKey)
  {
@@ -215,7 +231,7 @@ index 33655c1..0b33925 100644
      if (g_config.windowed && g_ddraw.ref && g_ddraw.hwnd && !util_in_foreground())
      {
          return 0;
-@@ -955,6 +969,9 @@ SHORT WINAPI fake_GetKeyState(int nVirtKey)
+@@ -955,6 +972,9 @@ SHORT WINAPI fake_GetKeyState(int nVirtKey)
  
  SHORT WINAPI fake_GetAsyncKeyState(int vKey)
  {
@@ -226,10 +242,10 @@ index 33655c1..0b33925 100644
      {
          return 0;
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..9b82f5f 100644
+index 3555058..349ac1c 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,136 @@
+@@ -16,8 +16,358 @@
  #include "versionhelpers.h"
  
  
@@ -276,6 +292,219 @@ index 3555058..9b82f5f 100644
 +    return end;
 +}
 +
++static BOOL yr_build_ok(void)
++{
++    static int ok = -1;
++    if (ok < 0)
++    {
++        static const BYTE stock[5] = { 0x68, 0x14, 0x0F, 0x84, 0x00 }, seat[5] = { 0xE9, 0x88, 0x00, 0x00, 0x00 };
++        const BYTE* at = (const BYTE*)0x6BBE56;
++        ok = !(IsBadReadPtr(at, 5) || (memcmp(at, stock, 5) && memcmp(at, seat, 5)) || IsBadReadPtr((void*)0x887640, 4) ||
++            IsBadReadPtr((void*)0x82D028, 86 * 28));
++    }
++    return ok;
++}
++
++/* ra2web: computer player takes over a house, or gives it back (see WM_REMOTE_AI in wndproc.h).
++   The switch is the same one the game makes when a player drops out: the house stops being "human",
++   so the built-in computer player starts producing and attacking with it. Giving it back restores
++   the values the house had and disbands the computer's attack teams, so its units obey the player
++   again. Every game of the match makes the change at the top of the same frame (the game pumps
++   window messages once per frame before it runs the frame), which keeps them in sync.
++   Offsets are from the public YRpp headers (HouseClass, TeamClass, RulesClass). */
++#define YR_FRAME        (*(int*)0xA8ED84)
++#define YR_HOUSES       ((DWORD*)0xA80228)   /* DynamicVectorClass<HouseClass*>: +4 items, +0x10 count */
++#define YR_TEAMS        ((DWORD*)0x8B40E8)   /* DynamicVectorClass<TeamClass*> */
++#define YR_RULES        (*(BYTE**)0x8871E0)
++#define H_IQ 0x1D0
++#define H_HUMAN 0x1EC
++#define H_INCONTROL 0x1ED /* differs between games: set only where the house is that game's own player */
++#define H_PRODUCTION 0x1EE
++#define H_AUTOCREATE 0x1EF
++#define H_IQ2 0x24C
++#define H_DEFEATED 0x1F5
++
++static struct { int frame; int house; int ai; } g_ai_todo[8];
++static int g_ai_todo_n;
++static struct { BOOL saved; int iq, iq2; BYTE production, autocreate, incontrol; } g_ai_was[32];
++
++static void remote_ai_log(const char* what, int house, int ai, int want, int frame)
++{
++    char line[160];
++    DWORD wr = 0;
++    HANDLE f = CreateFileA("ra2web-ai.log", FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++    if (f == INVALID_HANDLE_VALUE) return;
++    wsprintfA(line, "%s house=%d ai=%d wanted_frame=%d frame=%d\r\n", what, house, ai, want, frame);
++    WriteFile(f, line, lstrlenA(line), &wr, NULL);
++    CloseHandle(f);
++}
++
++/* One place in the game treats "a computer house that is also the house of the player at this
++   computer" specially - a combination that never happens in a normal match, but does here in the
++   game whose own house the computer is playing: BuildingClass::Revealed (0x44D5D0) finishes a new
++   building at once when it is first shown to its own, computer-controlled, owner. Only that one
++   game would skip the construction phase, and the match falls out of sync.
++   The game's code must stay untouched (CnCNet's integrity check crashes a game whose code was
++   changed), so the routine is wrapped through the building function table instead: for that one
++   case the building is made to look "under construction" during the call, which is the condition
++   the routine itself uses to leave it alone. */
++typedef BYTE(__fastcall* revealed_fn)(BYTE*, void*, BYTE*);
++static revealed_fn g_real_revealed;
++
++static BYTE __fastcall remote_ai_revealed(BYTE* building, void* edx, BYTE* house)
++{
++    BYTE* owner = *(BYTE**)(building + 0x21C);          /* TechnoClass::Owner */
++    if (owner && owner == house && !owner[H_HUMAN])
++    {
++        int* mission = (int*)(building + 0xAC);         /* MissionClass::CurrentMission */
++        int was = *mission;
++        *mission = 0x12;                                /* Mission::Construction */
++        BYTE r = g_real_revealed(building, edx, house);
++        if (*mission == 0x12) *mission = was;
++        return r;
++    }
++    return g_real_revealed(building, edx, house);
++}
++
++static BOOL remote_ai_patch_game(void)
++{
++    static int done = -1;
++    if (done < 0)
++    {
++        DWORD* slot = (DWORD*)(0x7E3EBC + 0x198);       /* BuildingClass vtable: Revealed */
++        DWORD old = 0;
++        done = 0;
++        if (yr_build_ok() && !IsBadReadPtr(slot, 4) && *slot == 0x44D5D0 && VirtualProtect(slot, 4, PAGE_READWRITE, &old))
++        {
++            g_real_revealed = (revealed_fn)*slot;
++            *slot = (DWORD)remote_ai_revealed;
++            VirtualProtect(slot, 4, old, &old);
++            done = 1;
++        }
++    }
++    return done;
++}
++
++/* Debug aid (CNC_DDRAW_REMOTE_DUMP set): note where the first access violations happen. */
++static LONG CALLBACK remote_ai_crash_note(EXCEPTION_POINTERS* e)
++{
++    static LONG n;
++    if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && InterlockedIncrement(&n) <= 6)
++    {
++        char line[2048];
++        DWORD wr = 0;
++        CONTEXT* c = e->ContextRecord;
++        int len = wsprintfA(line, "AV frame=%d thread=%u eip=%08X addr=%08X esp=%08X ebp=%08X eax=%08X ecx=%08X edx=%08X ebx=%08X esi=%08X edi=%08X stack:",
++            YR_FRAME, GetCurrentThreadId(), c->Eip, (DWORD)e->ExceptionRecord->ExceptionInformation[1], c->Esp, c->Ebp, c->Eax, c->Ecx, c->Edx, c->Ebx, c->Esi, c->Edi);
++        DWORD* sp = (DWORD*)c->Esp;
++        for (int i = 0, shown = 0; i < 400 && shown < 40 && !IsBadReadPtr(sp + i, 4); i++)
++            if (sp[i] >= 0x401000 && sp[i] < 0x7E0000) { len += wsprintfA(line + len, " %08X", sp[i]); shown++; }
++        len += wsprintfA(line + len, "%c%c", 13, 10);
++        HANDLE f = CreateFileA("ra2web-crash.log", FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++        if (f != INVALID_HANDLE_VALUE) { WriteFile(f, line, len, &wr, NULL); CloseHandle(f); }
++    }
++    return EXCEPTION_CONTINUE_SEARCH;
++}
++
++static void remote_ai_apply(int idx, int ai)
++{
++    static BOOL noted;
++    if (!noted && GetEnvironmentVariable("CNC_DDRAW_REMOTE_DUMP", NULL, 0)) { noted = TRUE; AddVectoredExceptionHandler(1, remote_ai_crash_note); }
++
++    DWORD* hv = YR_HOUSES;
++    if (idx < 0 || idx >= (int)hv[4] || idx >= 32) return;
++    BYTE* h = ((BYTE**)hv[1])[idx];
++    if (!h || IsBadWritePtr(h, 0x250) || h[H_DEFEATED] || !remote_ai_patch_game()) return;
++
++    if (ai)
++    {
++        if (!h[H_HUMAN]) return; /* already the computer's */
++        g_ai_was[idx].saved = TRUE;
++        g_ai_was[idx].iq = *(int*)(h + H_IQ); g_ai_was[idx].iq2 = *(int*)(h + H_IQ2);
++        g_ai_was[idx].production = h[H_PRODUCTION]; g_ai_was[idx].autocreate = h[H_AUTOCREATE]; g_ai_was[idx].incontrol = h[H_INCONTROL];
++        int max_iq = YR_RULES ? *(int*)(YR_RULES + 0x1434) : 5; /* RulesClass::MaxIQLevels */
++        h[H_HUMAN] = 0; h[H_INCONTROL] = 0; h[H_PRODUCTION] = 1; h[H_AUTOCREATE] = 1;
++        *(int*)(h + H_IQ) = max_iq; *(int*)(h + H_IQ2) = max_iq;
++    }
++    else
++    {
++        if (h[H_HUMAN] || !g_ai_was[idx].saved) return; /* only undo our own switch */
++        h[H_HUMAN] = 1; h[H_INCONTROL] = g_ai_was[idx].incontrol; h[H_PRODUCTION] = g_ai_was[idx].production; h[H_AUTOCREATE] = g_ai_was[idx].autocreate;
++        *(int*)(h + H_IQ) = g_ai_was[idx].iq; *(int*)(h + H_IQ2) = g_ai_was[idx].iq2;
++        h[0x1FC] = 1; /* RecheckTechTree, as after any new building: the player's sidebar catches up with what the computer built */
++
++        /* Disband the computer's teams of this house (delete, as the game does when a team is done:
++           the destructor releases the members). Backwards, because each delete shrinks the list. */
++        DWORD* tv = YR_TEAMS;
++        for (int i = (int)tv[4] - 1; i >= 0; i--)
++        {
++            if (i >= (int)tv[4]) continue;
++            void** team = ((void***)tv[1])[i];
++            if (team && !IsBadReadPtr(team, 0x30) && ((BYTE**)team)[0x2C / 4] == h)
++                ((void(__fastcall*)(void*, void*, int))(*(void***)team)[8])(team, NULL, 1); /* scalar deleting destructor */
++        }
++    }
++}
++
++/* Debug aid (CNC_DDRAW_REMOTE_DUMP set): after a switch to the computer player, append the house, the
++   random generator and every unit, building, factory and team to ra2web-dump.bin at the top of each
++   frame. Comparing the files of two games shows the first thing that differs when they fall out of sync. */
++static HANDLE g_dump = INVALID_HANDLE_VALUE;
++static int g_dump_until, g_dump_last = -1, g_dump_house;
++
++static void dump_rec(DWORD kind, DWORD idx, const void* p, DWORD n)
++{
++    DWORD hdr[3] = { kind, idx, n }, wr = 0;
++    if (n && IsBadReadPtr(p, n)) hdr[2] = n = 0;
++    WriteFile(g_dump, hdr, 12, &wr, NULL);
++    if (n) WriteFile(g_dump, p, n, &wr, NULL);
++}
++
++static void dump_vec(DWORD kind, DWORD* vec, DWORD fixed)
++{
++    for (int i = 0; i < (int)vec[4]; i++)
++    {
++        void** o = ((void***)vec[1])[i];
++        if (!o || IsBadReadPtr(o, 4)) continue;
++        dump_rec(kind, i, o, fixed ? fixed : (DWORD)((int(__fastcall*)(void*, void*))(*(void***)o)[12])(o, NULL)); /* AbstractClass::Size() */
++    }
++}
++
++static void remote_dump_tick(int frame)
++{
++    if (g_dump == INVALID_HANDLE_VALUE || frame == g_dump_last) return;
++    if (frame >= g_dump_until) { CloseHandle(g_dump); g_dump = INVALID_HANDLE_VALUE; return; }
++    g_dump_last = frame;
++    dump_rec(0, frame, NULL, 0);
++    dump_rec(1, g_dump_house, ((BYTE**)YR_HOUSES[1])[g_dump_house], 0x160B8);
++    dump_rec(2, 0, *(BYTE**)0xA8B230 + 0x218, 0x3F4);   /* ScenarioClass::Random */
++    dump_vec(3, (DWORD*)0xA8EC78, 0);                   /* TechnoClass::Array */
++    dump_vec(4, (DWORD*)0xA83E30, 0x74);                /* FactoryClass::Array */
++    dump_vec(5, YR_TEAMS, 0);
++}
++
++void remote_ai_tick(void)
++{
++    remote_dump_tick(YR_FRAME);
++    if (!g_ai_todo_n) return;
++    int frame = YR_FRAME;
++    for (int i = 0; i < g_ai_todo_n; )
++    {
++        if (frame < g_ai_todo[i].frame) { i++; continue; }
++        /* frame > wanted means this game was sent the order too late: acting now would put it out of
++           step with the others, so skip it and say so. */
++        if (frame == g_ai_todo[i].frame) remote_ai_apply(g_ai_todo[i].house, g_ai_todo[i].ai);
++        if (frame == g_ai_todo[i].frame && g_ai_todo[i].ai && g_dump == INVALID_HANDLE_VALUE && GetEnvironmentVariable("CNC_DDRAW_REMOTE_DUMPALL", NULL, 0))
++        {
++            g_dump = CreateFileA("ra2web-dump.bin", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++            g_dump_until = frame + 900; g_dump_house = g_ai_todo[i].house; g_dump_last = -1;
++            remote_dump_tick(frame);
++        }
++        remote_ai_log(frame == g_ai_todo[i].frame ? "applied" : "MISSED", g_ai_todo[i].house, g_ai_todo[i].ai, g_ai_todo[i].frame, frame);
++        g_ai_todo[i] = g_ai_todo[--g_ai_todo_n];
++    }
++}
++
 +static void remote_cursor_tick(HWND hWnd)
 +{
 +    static int enabled = -1;
@@ -292,10 +521,7 @@ index 3555058..9b82f5f 100644
 +               Make sure this really is that build - same fingerprint make-seats.ps1 checks: the
 +               "push offset mutexName" at 0x6BBE56, or the jump the seat copy has there instead.
 +               Any other exe keeps its own cursor and nothing here is touched. */
-+            static const BYTE stock[5] = { 0x68, 0x14, 0x0F, 0x84, 0x00 }, seat[5] = { 0xE9, 0x88, 0x00, 0x00, 0x00 };
-+            const BYTE* at = (const BYTE*)0x6BBE56;
-+            if (IsBadReadPtr(at, 5) || (memcmp(at, stock, 5) && memcmp(at, seat, 5)) || IsBadReadPtr((void*)0x887640, 4) ||
-+                IsBadReadPtr((void*)0x82D028, 86 * 28))
++            if (!yr_build_ok())
 +            {
 +                enabled = 0;
 +                OutputDebugStringA("ra2web: unknown game build, remote cursor left off\n");
@@ -351,6 +577,18 @@ index 3555058..9b82f5f 100644
 +        remote_cursor_tick(hWnd);
 +        if (uMsg == WM_TIMER && wParam == REMOTE_CURSOR_TIMER) return 0;
 +
++        if (uMsg == WM_REMOTE_AI)
++        {
++            if (yr_build_ok() && g_ai_todo_n < 8)
++            {
++                g_ai_todo[g_ai_todo_n].frame = (int)wParam;
++                g_ai_todo[g_ai_todo_n].house = (int)(lParam & 0xFF);
++                g_ai_todo[g_ai_todo_n].ai = (int)((lParam >> 8) & 1);
++                g_ai_todo_n++;
++            }
++            return 0;
++        }
++
 +        if (uMsg == WM_REMOTE_INPUT)
 +        {
 +            uMsg = HIWORD(wParam);
@@ -366,7 +604,7 @@ index 3555058..9b82f5f 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1011,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1233,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -375,7 +613,7 @@ index 3555058..9b82f5f 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1055,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1277,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -384,7 +622,7 @@ index 3555058..9b82f5f 100644
          {
              return 0;
          }
-@@ -981,7 +1109,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1331,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {
