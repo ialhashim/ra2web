@@ -514,6 +514,7 @@ const matches = createMatches({
   root: ROOT, gameDir: GAME_DIR, onChange: () => broadcastState(),
   // pause: every game of the match is frozen at the same instant (and released the same way), so none of them misses the others
   aiSeats: () => [...seats.values()].filter((s) => s.ai).map((s) => +s.info.seat),
+  hold: async (name, n) => !!(await askInjector({ t: 'hold', name, n })).ok,
   save: async () => { const s = [...seats.values()].find((x) => !x.over && x.ai !== true); /* the game only takes orders from a house a person plays */ if (!s) return false; const r = await askInjector({ t: 'save', hwnd: s.info.hwnd }); return !!r.ok; },
   freeze: async (on) => { const pids = [...seats.values()].map((s) => s.info.pid); if (!pids.length) return false; const r = await askInjector({ t: 'freeze', pids, on }); return !!r.ok; },
 });

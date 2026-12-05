@@ -308,10 +308,10 @@ index 33655c1..5364e49 100644
  {
      if (rclsid && riid)
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..5de6bdd 100644
+index 3555058..d1b3b3f 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,711 @@
+@@ -16,8 +16,865 @@
  #include "versionhelpers.h"
  
  
@@ -488,12 +488,81 @@ index 3555058..5de6bdd 100644
 +   trickling out one by one. Units in a team, also one that is still being filled, are never
 +   touched: the computer's own planning goes on as before. Harvesters, units on the move or in a
 +   fight, passengers, unarmed units and aircraft are left alone. */
-+static BOOL remote_ai_idle_fighter(BYTE* unit, DWORD kind)
++/* What a free unit is doing: 0 busy or no fighter, 1 standing guard (send it hunting), 2 sent out
++   earlier and now lost: on a hunt or attack order, but with no target or only one far away, and
++   either going nowhere or standing in the same cell as at the last look (it cannot get there).
++   Measured: the game's "hunt" hands a whole group one enemy unit, or finds nothing it wants to
++   attack at all (ships, mostly), or sends them at something across the water; then thirty tanks
++   or a dozen carriers wait in a clump for the rest of the match.
++   Where each unit stood at the last look is kept by the unit's number, which is the same in every
++   game of the match (unlike its address), so all games decide alike. */
++#define AI_FAR_TARGET 12   /* cells: a unit standing further than this from its target is not fighting it */
++#define AI_TRIES 4         /* that many other targets are tried for a unit that does not get anywhere */
++static struct { DWORD id; short x, y; BYTE tries, lost; } g_ai_pos[4096];
++
++static int remote_ai_cells_apart(BYTE* a, BYTE* b)
 +{
-+    int mission = *(int*)(unit + 0xAC);    /* MissionClass::CurrentMission: 5 guard, 11 area guard */
-+    if (kind == 0x7E22A4 || unit[0x81] /* InLimbo */ || (mission != 5 && mission != 11)) return FALSE;
++    int dx = (*(int*)(a + 0x9C) - *(int*)(b + 0x9C)) / 256, dy = (*(int*)(a + 0xA0) - *(int*)(b + 0xA0)) / 256; /* ObjectClass::Location */
++    return (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
++}
++
++static int remote_ai_idle_fighter(BYTE* unit, DWORD kind, BOOL look) /* look: the first pass of a sweep, which notes where the unit stands */
++{
++    int mission = *(int*)(unit + 0xAC);    /* MissionClass::CurrentMission: 1 attack, 5 guard, 11 area guard, 15 hunt */
++    if (kind == 0x7E22A4 || unit[0x81] /* InLimbo */ || (mission != 5 && mission != 11 && mission != 1 && mission != 15)) return 0;
 +    BYTE* type = *(BYTE**)(unit + (kind == 0x7EB058 ? 0x6C0 : 0x6C4));
-+    return type && !IsBadReadPtr(type + 0x898, 4) && *(void**)(type + 0x898); /* TechnoTypeClass: primary weapon */
++    if (!type || IsBadReadPtr(type + 0x898, 4) || !*(void**)(type + 0x898)) return 0; /* TechnoTypeClass: primary weapon */
++    if (mission == 5 || mission == 11) return 1;
++    DWORD id = *(DWORD*)(unit + 0x10);      /* AbstractClass::UniqueID */
++    int slot = id & 4095;
++    if (look)
++    {
++        short x = (short)(*(int*)(unit + 0x9C) / 256), y = (short)(*(int*)(unit + 0xA0) / 256);
++        BOOL same = g_ai_pos[slot].id == id && g_ai_pos[slot].x == x && g_ai_pos[slot].y == y;
++        if (!same) { g_ai_pos[slot].id = id; g_ai_pos[slot].x = x; g_ai_pos[slot].y = y; g_ai_pos[slot].tries = 0; }
++        BYTE* target = *(BYTE**)(unit + 0x2B4); /* TechnoClass::Target */
++        BOOL far_off = !target || IsBadReadPtr(target, 0xA4) || remote_ai_cells_apart(unit, target) > AI_FAR_TARGET;
++        g_ai_pos[slot].lost = far_off && (same || !*(void**)(unit + 0x5A4)) && g_ai_pos[slot].tries < AI_TRIES; /* FootClass::Destination */
++    }
++    return g_ai_pos[slot].id == id && g_ai_pos[slot].lost ? 2 : 0;
++}
++
++/* Where to send a lost unit: the nearest building of an enemy, walls aside. A building stays where
++   it is; next to it the unit finds the rest of the base by itself. First the house's own enemy;
++   for a unit that did not get anywhere, the next players in line that are not allies. */
++static BYTE* remote_ai_nearest_building(BYTE* unit, BYTE* enemy)
++{
++    DWORD* bv = (DWORD*)0xA8EB40; /* BuildingClass::Array */
++    BYTE* best = NULL;
++    int best_d = 0;
++    for (int i = 0; i < (int)bv[4]; i++)
++    {
++        BYTE* b = ((BYTE**)bv[1])[i];
++        if (!b || IsBadReadPtr(b, 0x528) || *(BYTE**)(b + 0x21C) != enemy || b[0x81] || !b[0x90] || *(int*)(b + 0x6C) <= 0) continue; /* Owner, InLimbo, IsAlive, Health */
++        BYTE* type = *(BYTE**)(b + 0x520); /* BuildingClass::Type */
++        if (!type || IsBadReadPtr(type + 0x1571, 1) || type[0x1571]) continue; /* BuildingTypeClass::Wall */
++        int d = remote_ai_cells_apart(unit, b);
++        if (!best || d < best_d) { best = b; best_d = d; }
++    }
++    return best;
++}
++
++static BYTE* remote_ai_enemy(BYTE* h, int nth) /* the house's enemy, or the nth player after it that can be attacked */
++{
++    DWORD* hv = YR_HOUSES;
++    int count = (int)hv[4], e = *(int*)(h + 0x5600); /* HouseClass::EnemyHouseIndex */
++    if (e < 0 || e >= count) e = (int)h[0x30];
++    for (int k = 0, seen = 0; k < count && k < 32; k++)
++    {
++        int other = (e + k) % count;
++        BYTE* o = ((BYTE**)hv[1])[other];
++        if (!o || o == h || IsBadReadPtr(o, 0x250) || o[H_DEFEATED]) continue;
++        if (*(DWORD*)(h + 0x5788) & (1u << other)) continue;              /* Allies */
++        BYTE* type = *(BYTE**)(o + 0x34);
++        if (!type || IsBadReadPtr(type + 0x1A6, 1) || type[0x1A6]) continue; /* HouseTypeClass::MultiplayPassive */
++        if (seen++ == nth) return o;
++    }
++    return NULL;
 +}
 +
 +static void remote_ai_free_units(BYTE* h, int min_group)
@@ -509,45 +578,106 @@ index 3555058..5de6bdd 100644
 +            DWORD kind = *(DWORD*)unit; /* infantry, vehicle or aircraft: the kinds that can be in a team */
 +            if (kind != 0x7EB058 && kind != 0x7F5C70 && kind != 0x7E22A4) continue;
 +            if (*(void**)(unit + 0x5D4)) continue; /* FootClass::Team */
-+            if (!pass) { unit[0x421] = 0; unit[0x422] = 0; idle += remote_ai_idle_fighter(unit, kind); } /* TechnoClass::RecruitableA, RecruitableB */
-+            else if (remote_ai_idle_fighter(unit, kind))
++            int doing = remote_ai_idle_fighter(unit, kind, !pass);
++            if (!pass) { unit[0x421] = 0; unit[0x422] = 0; idle += doing != 0; } /* TechnoClass::RecruitableA, RecruitableB */
++            else if (doing == 1)
 +                ((BYTE(__fastcall*)(void*, void*, int, int))(*(void***)unit)[0x1E8 / 4])(unit, NULL, 15, 0); /* QueueMission(Hunt) */
++            else if (doing == 2)
++            {
++                void** vt = *(void***)unit;
++                int slot = *(DWORD*)(unit + 0x10) & 4095;
++                BYTE* enemy = remote_ai_enemy(h, g_ai_pos[slot].tries);
++                if (!enemy && g_ai_pos[slot].tries) enemy = remote_ai_enemy(h, 0); /* nobody else left: the first one again */
++                BYTE* target = enemy ? remote_ai_nearest_building(unit, enemy) : NULL;
++                g_ai_pos[slot].tries++;
++                if (!target) continue;
++                ((void(__fastcall*)(void*, void*, void*))vt[0x3C8 / 4])(unit, NULL, target);  /* SetTarget */
++                ((BYTE(__fastcall*)(void*, void*, int, int))vt[0x1E8 / 4])(unit, NULL, 1, 0); /* QueueMission(Attack) */
++            }
 +        }
 +    }
 +}
 +
-+/* The other way units pile up: a team that never gets complete. The computer keeps its members
-+   waiting in the base until the last one is built, and when it cannot build that one (no money for
-+   it, the factory it needs is gone, a plan it cannot finish) a dozen units stand there for the rest
-+   of the match and block the way for everybody else. A team that has waited AI_TEAM_WAIT frames and
-+   has at least half its members (after twice that time: at least AI_TEAM_MIN) is told to start with what it has - the
-+   game's own "forced active" switch, which also makes the computer stop building for that team.
-+   Younger and emptier teams keep filling up as usual, and so does any team with a transport in
-+   it: its script loads the others into the transport and makes no sense with half of them. */
++/* The other way units pile up: teams that never get going. Measured in long matches, three kinds:
++   - A team that never gets complete. The computer keeps its members waiting in the base until the
++     last one is built, and when it cannot build that one (no money for it, the factory it needs is
++     gone, a plan it cannot finish) a dozen units stand there for the rest of the match. A team that
++     has waited AI_TEAM_WAIT frames and has at least half its members (after twice that time: at
++     least AI_TEAM_MIN) is told to start with what it has - the game's own "forced active" switch,
++     which also makes the computer stop building for that team. Not a team whose script loads it
++     into a transport: that makes no sense with half of them.
++   - A team that still has not started after AI_TEAM_GIVE_UP frames (too few members to send, or a
++     transport team that never got its transport) is disbanded.
++   - A team that did start but has been on the same step of its script for AI_STEP_STUCK frames,
++     where that step is going somewhere, gathering or boarding (it cannot get there, or the transport
++     never comes), is disbanded as well. Steps that are meant to last - attacking, standing guard -
++     are left alone, so the computer's home guard stays where it is.
++   Disbanding is what the game does when a team is done: the members are free again, and the look at
++   the idle units sends the armed ones out as a group. */
++#define AI_TEAM_GIVE_UP (4 * AI_TEAM_WAIT)
++#define AI_STEP_STUCK (3 * AI_TEAM_WAIT)
++static struct { BYTE* team; int born, step, since, seen; } g_ai_steps[256];
++
++static BOOL remote_ai_step_stuck(BYTE* team, int step, int frame)
++{
++    int born = *(int*)(team + 0x50), oldest = 0;
++    for (int i = 0; i < 256; i++)
++    {
++        if (g_ai_steps[i].team == team && g_ai_steps[i].born == born)
++        {
++            g_ai_steps[i].seen = frame;
++            if (g_ai_steps[i].step != step) { g_ai_steps[i].step = step; g_ai_steps[i].since = frame; }
++            return frame - g_ai_steps[i].since >= AI_STEP_STUCK;
++        }
++        if (g_ai_steps[i].seen < g_ai_steps[oldest].seen) oldest = i;
++    }
++    g_ai_steps[oldest].team = team; g_ai_steps[oldest].born = born; g_ai_steps[oldest].step = step;
++    g_ai_steps[oldest].since = frame; g_ai_steps[oldest].seen = frame;
++    return FALSE;
++}
++
 +static void remote_ai_start_waiting_teams(BYTE* h, int frame)
 +{
 +    DWORD* tv = YR_TEAMS;
-+    for (int i = 0; i < (int)tv[4]; i++)
++    for (int i = (int)tv[4] - 1; i >= 0; i--) /* backwards: disbanding a team shrinks the list */
 +    {
++        if (i >= (int)tv[4]) continue;
 +        BYTE* team = ((BYTE**)tv[1])[i];
 +        if (!team || IsBadWritePtr(team, 0x84) || *(BYTE**)(team + 0x2C) != h) continue;
-+        if (team[0x77] || team[0x78]) continue;             /* IsForcedActive, IsHasBeen: already on its way */
-+        if (frame - *(int*)(team + 0x50) < AI_TEAM_WAIT) continue; /* CreationFrame */
-+        BYTE* type = *(BYTE**)(team + 0x24);
-+        BYTE* force = type && !IsBadReadPtr(type + 0xE4, 4) ? *(BYTE**)(type + 0xE4) : NULL; /* TeamTypeClass::TaskForce */
-+        if (!force || IsBadReadPtr(force, 0xA4 + 6 * 8)) continue;
-+        int want = 0, entries = *(int*)(force + 0x9C);      /* TaskForceClass::CountEntries, then {amount, type} x 6 */
-+        BOOL carrier = FALSE; /* a unit type that takes passengers: such a team is planned around loading up */
-+        for (int e = 0; e < entries && e < 6; e++)
++        BYTE* script = *(BYTE**)(team + 0x28);                 /* CurrentScript */
++        BYTE* steps = script && !IsBadReadPtr(script, 0x30) ? *(BYTE**)(script + 0x24) : NULL; /* its ScriptTypeClass */
++        if (steps && IsBadReadPtr(steps, 0xA4 + 50 * 8)) steps = NULL;
++        int count = steps ? *(int*)(steps + 0xA0) : 0;         /* ActionsCount, then {action, argument} x 50 */
++        if (count > 50) count = 50;
++        BOOL gone = FALSE;
++        if (team[0x77] || team[0x78])                          /* IsForcedActive, IsHasBeen: on its way */
 +        {
-+            want += *(int*)(force + 0xA4 + e * 8);
-+            BYTE* member = *(BYTE**)(force + 0xA8 + e * 8);
-+            if (member && !IsBadReadPtr(member + 0x5E0, 4) && *(int*)(member + 0x5E0) > 0) carrier = TRUE; /* TechnoTypeClass::Passengers */
++            int step = script ? *(int*)(script + 0x2C) : -1;   /* the step it is on */
++            int action = step >= 0 && step < count ? *(int*)(steps + 0xA4 + step * 8) : -1;
++            /* move to waypoint / cell, load, wait until loaded, attack / move to an enemy building, gather at the enemy's / own base, move to an own building */
++            BOOL going = action == 3 || action == 4 || action == 14 || action == 43 || action == 46 || action == 47 || action == 53 || action == 54 || action == 58;
++            gone = remote_ai_step_stuck(team, step, frame) && going;
 +        }
-+        if (carrier) continue;
-+        int have = *(int*)(team + 0x48);                    /* TotalObjects */
-+        int age = frame - *(int*)(team + 0x50);
-+        if (have >= AI_TEAM_MIN && (have * 2 >= want || age >= 2 * AI_TEAM_WAIT)) team[0x77] = 1;
++        else
++        {
++            int age = frame - *(int*)(team + 0x50);            /* CreationFrame */
++            if (age < AI_TEAM_WAIT) continue;
++            BYTE* type = *(BYTE**)(team + 0x24);
++            BYTE* force = type && !IsBadReadPtr(type + 0xE4, 4) ? *(BYTE**)(type + 0xE4) : NULL; /* TeamTypeClass::TaskForce */
++            if (!force || IsBadReadPtr(force, 0xA4 + 6 * 8)) continue;
++            int want = 0, entries = *(int*)(force + 0x9C);     /* TaskForceClass::CountEntries, then {amount, type} x 6 */
++            for (int e = 0; e < entries && e < 6; e++) want += *(int*)(force + 0xA4 + e * 8);
++            BOOL boards = FALSE;                               /* a script that loads the team into a transport */
++            for (int k = 0; k < count; k++) { int action = *(int*)(steps + 0xA4 + k * 8); if (action == 14 || action == 43) boards = TRUE; }
++            int have = *(int*)(team + 0x48);                   /* TotalObjects */
++            if (!boards && have >= AI_TEAM_MIN && (have * 2 >= want || age >= 2 * AI_TEAM_WAIT)) team[0x77] = 1;
++            else gone = age >= AI_TEAM_GIVE_UP;
++        }
++        if (gone)
++        {
++            remote_ai_log("team disbanded", (int)(h[0x30]), *(int*)(team + 0x48), *(int*)(team + 0x50), frame);
++            ((void(__fastcall*)(void*, void*, int))(*(void***)team)[8])(team, NULL, 1); /* scalar deleting destructor: frees the members */
++        }
 +    }
 +}
 +
@@ -858,8 +988,32 @@ index 3555058..5de6bdd 100644
 +    }
 +}
 +
++/* ra2web: a match loaded from a save starts for all games together. Each game loads its save in its
++   own time; one that is done early would run its first frames at once, and what it sends then is
++   lost on the games still loading, which afterwards wait for it forever. So with
++   CNC_DDRAW_REMOTE_HOLD=<name> the game stops when it has loaded and is about to run (the session is
++   a network game again and the message queue is looked at), reports on the semaphore <name>-ready
++   and waits for the event <name>, which the host sets when every game has reported. */
++static void remote_hold(void)
++{
++    static int done;
++    if (done) return;
++    char name[80], ready[96];
++    if (!GetEnvironmentVariableA("CNC_DDRAW_REMOTE_HOLD", name, sizeof(name))) { done = 1; return; }
++    if (!yr_build_ok()) { done = 1; return; }
++    if (*(int*)0xA8B238 != 3 || YR_FRAME <= 0 || !*(void**)0xA83D4C) return; /* SessionClass::GameMode LAN, a loaded frame, a player's house */
++    done = 1;
++    wsprintfA(ready, "%s-ready", name);
++    HANDLE sem = OpenSemaphoreA(SEMAPHORE_MODIFY_STATE, FALSE, ready), go = OpenEventA(SYNCHRONIZE, FALSE, name);
++    remote_ai_log("held after loading", -1, sem && go, 0, YR_FRAME);
++    if (sem) { ReleaseSemaphore(sem, 1, NULL); CloseHandle(sem); }
++    if (go) { WaitForSingleObject(go, 120000); CloseHandle(go); }
++    remote_ai_log("released", -1, 0, 0, YR_FRAME);
++}
++
 +void remote_ai_tick(void)
 +{
++    remote_hold();
 +    if (g_save_swapped)
 +    {
 +        for (int i = 0; i < 32; i++) if (g_save_swapped & (1u << i)) remote_ai_swap(i);
@@ -877,8 +1031,8 @@ index 3555058..5de6bdd 100644
 +        g_ai_was[i].again = 0;
 +        if (h && !IsBadWritePtr(h, 0x5800) && !h[H_HUMAN] && !h[H_DEFEATED])
 +        {
++            remote_ai_start_waiting_teams(h, frame); /* first: the members of a disbanded team are free units */
 +            remote_ai_free_units(h, AI_IDLE_GROUP);
-+            remote_ai_start_waiting_teams(h, frame);
 +            remote_ai_pick_enemy(h, i);
 +            g_ai_was[i].again = frame + AI_SWEEP;
 +        }
@@ -1023,7 +1177,7 @@ index 3555058..5de6bdd 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1586,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1740,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -1032,7 +1186,7 @@ index 3555058..5de6bdd 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1630,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1784,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -1041,7 +1195,7 @@ index 3555058..5de6bdd 100644
          {
              return 0;
          }
-@@ -981,7 +1684,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1838,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {

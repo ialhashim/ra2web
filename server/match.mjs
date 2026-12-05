@@ -47,7 +47,7 @@ function setIniValue(lines, section, key, value) {
   return out;
 }
 
-export function createMatches({ root, gameDir, log = console.log, onChange = () => {}, freeze = async () => false, save = async () => false, aiSeats = () => [], basePort = 51234, width = 1280, height = 720 }) {
+export function createMatches({ root, gameDir, log = console.log, onChange = () => {}, freeze = async () => false, save = async () => false, hold = async () => false, aiSeats = () => [], basePort = 51234, width = 1280, height = 720 }) {
   const SEATS = path.join(root, '.seats'), SAVES = path.join(root, '.checkpoints');
   const game = (...p) => path.join(gameDir, ...p);
   const seatDir = (n) => path.join(SEATS, `seat${n}`);
@@ -71,6 +71,17 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
       const nums = (k) => (m.get(k) || '').split(',').map(Number);
       maps.push({ id, name: m.get('Description') || path.basename(id), author: m.get('Author') || '', min: +m.get('MinPlayers') || 1, max: Math.min(8, +m.get("MaxPlayers") || 8, starts.length || 8),
         modes: (m.get('GameModes') || '').split(',').map((x) => x.trim()).filter((x) => modes[x]), starts, size: nums('Size'), local: nums('LocalSize'), preview: fs.existsSync(game(`${id}.png`)) });
+    }
+    // maps of your own: any map file put into the project's "maps" folder
+    let own = []; try { own = fs.readdirSync(path.join(root, 'maps')).filter((f) => /\.(map|yrm|mpr)$/i.test(f)); } catch { /* no such folder */ }
+    for (const file of own) {
+      try {
+        const m = readIni(path.join(root, 'maps', file)), starts = [], nums = (k) => (m.get('Map')?.get(k) || '').split(',').map(Number);
+        for (let i = 0; i < 8 && m.get('Waypoints')?.has(String(i)); i++) { const w = +m.get('Waypoints').get(String(i)); starts.push({ x: w % 1000, y: Math.floor(w / 1000) }); }
+        if (starts.length < 2) continue;
+        const title = (m.get('Basic')?.get('Name') || file.replace(/\.\w+$/, '')).trim();
+        maps.push({ id: `own:${file}`, name: `[${starts.length}] ${title}`, author: '', min: 2, max: starts.length, modes: ['Battle', 'Free For All', 'Team Alliance'].filter((x) => modes[x]), starts, size: nums('Size'), local: nums('LocalSize'), preview: false });
+      } catch (e) { log(`maps/${file}: ${e.message}`); }
     }
     maps.sort((a, b) => a.name.localeCompare(b.name));
     const options = [];
@@ -96,6 +107,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     return { maps: c.maps, modes: Object.keys(c.modes), forced: Object.fromEntries(Object.entries(c.modes).map(([k, v]) => [k, v.forced])),
       options: c.options.map(({ id, type, text, def, labels }) => ({ id, type, text, def, labels })), sides: c.sides, colors: c.colors, difficulties: c.difficulties };
   }
+  const mapFile = (id) => (id.startsWith('own:') ? path.join(root, 'maps', path.basename(id.slice(4))) : game(`${id}.map`));
   const previewFile = (id) => (catalog().maps.some((m) => m.id === id && m.preview) ? game(`${id}.png`) : null);
 
   // ---- settings from the browser -> a complete, checked plan ----
@@ -158,7 +170,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
       AutoSaveInterval: fps * 60, AutoSaveCount: 5, ShowMPSaveGameButton: 'True' })) settings.set(k, v); // a checkpoint about once a minute
     if (load) { settings.set('LoadSaveGame', 'Yes'); settings.set('SaveGameName', load); }
 
-    const map = readIni(game(`${pl.map}.map`));
+    const map = readIni(mapFile(pl.map));
     for (const f of code) merge(map, readIni(game(f)));
     const mapText = iniText(map);
 
@@ -239,9 +251,10 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     await taskkill(['/F', '/IM', 'gamemd-spawn.exe']); await taskkill(['/F', '/IM', 'Syringe.exe']);
     await new Promise((r) => setTimeout(r, 1500)); // the files of a game stay locked for a moment after it is gone
   }
-  function launch(n) {
+  function launch(n, held) {
     const dir = seatDir(n);
     const env = { ...process.env, CNC_DDRAW_REMOTE_INPUT: '1', CNC_DDRAW_REMOTE_CURSOR: '1', CNC_DDRAW_REMOTE_VIDEO: '60', CNC_DDRAW_DSOUND_DEVICE: process.env.RA2WEB_AUDIO_DEVICE ?? 'Steam Streaming Speakers' };
+    if (held) env.CNC_DDRAW_REMOTE_HOLD = held; else delete env.CNC_DDRAW_REMOTE_HOLD;
     const p = spawn(path.join(dir, 'Syringe.exe'), ['-i=Ares.dll', '-i=CnCNet-Spawner.dll', '-i=Phobos.dll', 'gamemd-spawn.exe', '--args="-SPAWN -LOG -CD"'],
       { cwd: dir, env, stdio: 'ignore', windowsVerbatimArguments: true });
     p.on('error', (e) => log(`seat${n}: could not start the game (${e.message})`));
@@ -332,7 +345,10 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
         fs.writeFileSync(path.join(dir, 'spawnmap.ini'), files.mapText, 'latin1');
       }
       current = { plan: pl, started: Date.now(), asked: Date.now(), ai: load ? load.ai || [] : null, paused: false, pausedAt: 0, pausedMs: 0, base: load ? load.index : -1, minutes0: load ? load.minutes || 0 : 0, loaded: load ? load.index : null };
-      for (let n = 1; n <= pl.seats; n++) launch(n);
+      // loading a checkpoint: the games wait when they have loaded and start together
+      const held = load && pl.seats > 1 ? `ra2web-go-${Date.now()}` : '';
+      if (held && !(await hold(held, pl.seats))) throw new Error('The host could not line the games up.');
+      for (let n = 1; n <= pl.seats; n++) launch(n, held);
       log(load ? `match ${pl.id}: back to checkpoint ${load.index} (${pl.mapName}, ${pl.seats} seats)` : `match ${pl.id}: ${pl.mapName}, ${pl.mode}, ${pl.seats} seats + ${pl.players.length - pl.seats} built-in computer players`);
       prune();
     } finally { busy = false; onChange(); }

@@ -339,6 +339,22 @@ for line in sys.stdin:
         if ev.get("t") == "track":
             tracked[:] = [int(h) for h in ev["hwnds"]]
             continue
+        if ev.get("t") == "hold":  # games loading a checkpoint wait for this before they run (see remote_hold in the cnc-ddraw patch)
+            k32 = ctypes.windll.kernel32
+            k32.CreateEventW.restype = k32.CreateSemaphoreW.restype = ctypes.c_void_p
+            go = k32.CreateEventW(None, True, False, ev["name"])
+            sem = k32.CreateSemaphoreW(None, 0, 64, ev["name"] + "-ready")
+            def release(go=go, sem=sem, n=int(ev["n"])):
+                end = time.time() + 90
+                for _ in range(n):  # one report per game; go on anyway if one never comes
+                    k32.WaitForSingleObject(ctypes.c_void_p(sem), max(0, int((end - time.time()) * 1000)))
+                time.sleep(0.3)
+                k32.SetEvent(ctypes.c_void_p(go))
+                time.sleep(150)  # keep the event alive for a late game, then drop it
+                k32.CloseHandle(ctypes.c_void_p(go)); k32.CloseHandle(ctypes.c_void_p(sem))
+            threading.Thread(target=release, daemon=True).start()
+            say({"t": "hold", "id": ev.get("id"), "ok": bool(go and sem)})
+            continue
         if ev.get("t") == "save":  # one game asks, every game of the match saves on the same frame
             u.PostMessageW(wintypes.HWND(int(ev["hwnd"])), WM_REMOTE_AI, 0, 0x200)
             say({"t": "save", "id": ev.get("id"), "ok": True})

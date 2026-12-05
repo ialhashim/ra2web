@@ -10,3 +10,4 @@ __pycache__/
 livekit-cloud.json
 .state.json
 .checkpoints/
+maps/
