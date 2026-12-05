@@ -210,6 +210,7 @@ function frameType(au) {
   return null;
 }
 
+const videoPipe = (pid) => { try { return fs.readdirSync('\\\\.\\pipe\\').includes(`ra2web-video-${pid}`) ? `\\\\.\\pipe\\ra2web-video-${pid}` : null; } catch { return null; } };
 // One encoder for one seat at one bitrate; runs only while someone is watching it.
 class VideoStream {
   constructor(seat, kbps) { this.seat = seat; this.kbps = kbps; this.ff = null; this.buf = Buffer.alloc(0); this.gop = []; this.stopTimer = null; }
@@ -219,20 +220,27 @@ class VideoStream {
     else if (this.ff && !this.stopTimer) this.stopTimer = setTimeout(() => { this.stopTimer = null; if (!this.watchers().length) this.stop(); }, 5000);
   }
   start() {
-    const { hwnd, w, h, seat } = this.seat.info;
-    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error',
-      '-f', 'lavfi', '-i', `gfxcapture=hwnd=${hwnd}:capture_cursor=0:max_framerate=${FPS}`,
-      '-vf', `hwdownload,format=bgra,scale=${w}:${h}:flags=fast_bilinear`,
+    const { hwnd, w, h, seat, pid } = this.seat.info;
+    // The picture comes straight from the game: the patched ddraw.dll offers its frames on a pipe
+    // (see remote_video in the cnc-ddraw patch), so the game's window does not have to be on the
+    // screen. A game without that pipe (an older ddraw.dll) is filmed through its window instead.
+    const direct = videoPipe(pid);
+    const source = direct
+      ? ['-f', 'rawvideo', '-pixel_format', 'bgr0', '-video_size', `${w}x${h}`, '-framerate', String(FPS), '-i', direct]
+      : ['-f', 'lavfi', '-i', `gfxcapture=hwnd=${hwnd}:capture_cursor=0:max_framerate=${FPS}`, '-vf', `hwdownload,format=bgra,scale=${w}:${h}:flags=fast_bilinear`];
+    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', ...source,
       ...ENCODERS(this.kbps)[ENCODER], '-g', String(FPS * KEY_SECONDS), '-bf', '0',
       // A self-contained keyframe every couple of seconds, so viewers can start or recover anywhere. Forced
       // explicitly because some hardware encoders ignore -g in their low-latency modes.
       '-force_key_frames', `expr:gte(t,n_forced*${KEY_SECONDS})`,
       '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', '-flush_packets', '1', 'pipe:1'], { stdio: ['ignore', 'pipe', 'inherit'] });
     this.ff = ff; children.add(ff); this.buf = Buffer.alloc(0); this.gop = [];
+    // filming the window only until the game offers its own picture (it starts doing so a moment after its window appears)
+    if (!direct) { const again = setInterval(() => { if (this.ff !== ff) return clearInterval(again); if (videoPipe(pid)) { clearInterval(again); ff.kill(); } }, 2000); }
     ff.stdout.on('data', (d) => this.onVideo(d));
     const ended = (wait) => { children.delete(ff); if (this.ff === ff) { this.ff = null; setTimeout(() => seats.get(seat) === this.seat && this.sync(), wait); } };
     ff.on('exit', () => ended(1000)); ff.on('error', (e) => { console.error('ffmpeg:', e.message); ended(10_000); });
-    console.log(`seat${seat}: video on (${ENCODER}, ${w}x${h}, ${this.kbps} kbit/s)`);
+    console.log(`seat${seat}: video on (${ENCODER}, ${w}x${h}, ${this.kbps} kbit/s${direct ? '' : ', filming the window'})`);
   }
   stop() { clearTimeout(this.stopTimer); this.stopTimer = null; const ff = this.ff; this.ff = null; this.gop = []; if (ff) { ff.kill(); console.log(`seat${this.seat.info.seat}: video off (${this.kbps} kbit/s)`); } }
   onVideo(d) {
@@ -386,25 +394,29 @@ class Seat {
 
 // Rescan game windows so seats that are launched, closed or relaunched are picked up without a host restart.
 const SCAN_PS = `
-Add-Type -Namespace U -Name W -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; } [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd); [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; } [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);'
+Add-Type -Namespace U -Name W -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; } [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd); [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; } [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags); [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i); [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);'
 [void][U.W]::SetProcessDPIAware()
 $park = PARK_GAMES
+SCAN_PASS
+$pipes = if ($park) { [IO.Directory]::GetFiles('\\\\.\\pipe\\') | ForEach-Object { $_.Substring(9) } } else { @() }
 Get-Process gamemd-spawn -ErrorAction SilentlyContinue | ForEach-Object {
   if ([U.W]::IsIconic($_.MainWindowHandle)) { [void][U.W]::ShowWindowAsync($_.MainWindowHandle, 4) } # a minimised window cannot be captured: restore it without stealing focus
   $r = New-Object U.W+RECT; [void][U.W]::GetClientRect($_.MainWindowHandle, [ref]$r)
-  if ($park -and $r.r -gt 100) {
-    # Tuck the game away: only a 12-pixel corner of its picture stays on the main screen, behind the
-    # taskbar. (A window that is completely off the screen is no longer drawn, so it cannot be captured.)
-    $o = New-Object U.W+POINT; [void][U.W]::ClientToScreen($_.MainWindowHandle, [ref]$o)
+  if ($park -and $r.r -gt 100 -and $pipes -contains "ra2web-video-$($_.Id)") {
+    # A game that hands over its picture itself needs no place on the screen: off the desktop it goes,
+    # and off the taskbar (a "tool window" has no button there).
     $w = New-Object U.W+RECT; [void][U.W]::GetWindowRect($_.MainWindowHandle, [ref]$w)
-    $x = [U.W]::GetSystemMetrics(0) - 12 - ($o.x - $w.l); $y = [U.W]::GetSystemMetrics(1) - 12 - ($o.y - $w.t)
-    if ($w.l -ne $x -or $w.t -ne $y) { [void][U.W]::SetWindowPos($_.MainWindowHandle, [IntPtr]1, $x, $y, 0, 0, 0x0011) } # to the back, size kept, no focus
+    if ($w.l -ne -32000) {
+      $h = $_.MainWindowHandle; $ex = [U.W]::GetWindowLong($h, -20)
+      [void][U.W]::ShowWindow($h, 0); [void][U.W]::SetWindowLong($h, -20, ($ex -bor 0x80) -band (-bnot 0x40000))
+      [void][U.W]::SetWindowPos($h, [IntPtr]1, -32000, -32000, 0, 0, 0x0011); [void][U.W]::ShowWindow($h, 4)
+    }
   }
   '{0}|{1}|{2}|{3}|{4}|{5}' -f $_.Id, [int64]$_.MainWindowHandle, $r.r, $r.b, $_.Path, ([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds() }`;
 // One long-lived PowerShell does the scanning (a new process every few seconds cost a CPU spike each
 // time). It prints one batch of lines per pass, ended by a line saying END.
 function scanSeats() {
-  const script = SCAN_PS.replace('PARK_GAMES', process.env.RA2WEB_SHOW_GAMES === '1' ? '$false' : '$true').replace('Get-Process', 'while ($true) {\nGet-Process') + "\n'END'; [Console]::Out.Flush(); Start-Sleep -Seconds 3 }";
+  const script = SCAN_PS.replace('PARK_GAMES', process.env.RA2WEB_SHOW_GAMES === '1' ? '$false' : '$true').replace('SCAN_PASS', 'while ($true) {') + "\n'END'; [Console]::Out.Flush(); Start-Sleep -Seconds 3 }";
   const p = spawn('powershell.exe', ['-NoProfile', '-Command', script], { stdio: ['ignore', 'pipe', 'ignore'] });
   children.add(p);
   let out = '', gone = false;
@@ -455,7 +467,7 @@ function seatsFound(out) {
         else if (old && old.info.pid === +pid) found.set(m[1], old.info); // minimised for a moment: same game, keep the seat as it is
       }
       let changed = false;
-      for (const [n, s] of seats) if (!found.has(n)) { s.close(); seats.delete(n); changed = true; console.log(`seat${n}: game closed`); }
+      for (const [n, s] of seats) if (found.get(n)?.pid !== s.info.pid) { s.close(); seats.delete(n); changed = true; console.log(`seat${n}: game closed`); } // also a relaunch between two looks: a new game is a new seat
       for (const [n, info] of found) {
         const s = seats.get(n);
         if (!s) {

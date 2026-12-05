@@ -242,10 +242,10 @@ index 33655c1..ff07d0d 100644
      {
          return 0;
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..34f5782 100644
+index 3555058..903a53c 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,546 @@
+@@ -16,8 +16,644 @@
  #include "versionhelpers.h"
  
  
@@ -656,8 +656,106 @@ index 3555058..34f5782 100644
 +    dump_vec(5, YR_TEAMS, 0);
 +}
 +
++/* The picture, straight from the game (CNC_DDRAW_REMOTE_VIDEO set, optionally to the frame rate).
++   The host used to film the game's window, which needs the window on the screen. Instead the frames
++   the game draws are offered on a pipe, \\.\pipe\ra2web-video-<process id>: whoever opens it gets raw
++   BGRA pictures (4 bytes a pixel, top row first, the size of the game's screen) at a steady rate,
++   for as long as it keeps reading. Any number of readers at once; each has its own thread, so a slow
++   reader only loses pictures itself and the game never waits for anybody. A change of the game's
++   screen size ends the stream: the reader opens it again and gets the new size. */
++static int g_video_fps = 60;
++
++static DWORD WINAPI remote_video_writer(LPVOID arg)
++{
++    HANDLE pipe = (HANDLE)arg;
++    static DWORD lut565[65536];
++    static LONG lut_ready = 0;
++    if (!InterlockedExchange(&lut_ready, 1))
++        for (int i = 0; i < 65536; i++)
++        {
++            DWORD r = (i >> 11) & 31, g = (i >> 5) & 63, b = i & 31;
++            lut565[i] = ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
++        }
++    DWORD* out = NULL;
++    int out_w = 0, out_h = 0;
++    double next = timeGetTime();
++    for (;;)
++    {
++        int w = 0, h = 0;
++        if (g_ddraw.ref && g_ddraw.primary)
++        {
++            EnterCriticalSection(&g_ddraw.cs);
++            IDirectDrawSurfaceImpl* pr = g_ddraw.primary;
++            if (pr && pr->surface && pr->width && pr->height &&
++                (pr->bpp == 16 || pr->bpp == 32 || (pr->bpp == 8 && pr->palette)))
++            {
++                w = pr->width; h = pr->height;
++                if (!out) { out = (DWORD*)malloc((size_t)w * h * 4); out_w = w; out_h = h; }
++                if (out && w == out_w && h == out_h)
++                {
++                    for (int y = 0; y < h; y++)
++                    {
++                        BYTE* row = (BYTE*)pr->surface + (size_t)y * pr->pitch;
++                        DWORD* to = out + (size_t)y * w;
++                        if (pr->bpp == 32) memcpy(to, row, (size_t)w * 4);
++                        else if (pr->bpp == 16) { WORD* from = (WORD*)row; for (int x = 0; x < w; x++) to[x] = lut565[from[x]]; }
++                        else { DWORD* pal = (DWORD*)pr->palette->data_rgb; for (int x = 0; x < w; x++) to[x] = pal[row[x]]; }
++                    }
++                }
++            }
++            LeaveCriticalSection(&g_ddraw.cs);
++        }
++        if (w)
++        {
++            if (!out || w != out_w || h != out_h) break; /* another screen size: start over */
++            DWORD size = (DWORD)w * h * 4, done = 0, n = 0;
++            while (done < size && WriteFile(pipe, (BYTE*)out + done, size - done, &n, NULL) && n) done += n;
++            if (done < size) break; /* the reader is gone */
++        }
++        next += 1000.0 / g_video_fps;
++        double now = timeGetTime();
++        if (next < now - 100) next = now; /* fell behind (a slow reader): do not try to catch up */
++        while ((now = timeGetTime()) < next) Sleep(next - now > 2 ? (DWORD)(next - now - 1) : 1);
++    }
++    free(out);
++    DisconnectNamedPipe(pipe);
++    CloseHandle(pipe);
++    return 0;
++}
++
++static DWORD WINAPI remote_video_listen(LPVOID arg)
++{
++    char name[64];
++    wsprintfA(name, "\\\\.\\pipe\\ra2web-video-%lu", GetCurrentProcessId());
++    for (;;)
++    {
++        HANDLE pipe = CreateNamedPipeA(name, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 1 << 22, 0, 0, NULL);
++        if (pipe == INVALID_HANDLE_VALUE) { Sleep(1000); continue; }
++        if (ConnectNamedPipe(pipe, NULL) || GetLastError() == ERROR_PIPE_CONNECTED)
++        {
++            HANDLE t = CreateThread(NULL, 0, remote_video_writer, pipe, 0, NULL);
++            if (t) CloseHandle(t); else CloseHandle(pipe);
++        }
++        else CloseHandle(pipe);
++    }
++}
++
++static void remote_video_start(void)
++{
++    static BOOL started;
++    if (started) return;
++    started = TRUE;
++    char v[16];
++    if (!GetEnvironmentVariable("CNC_DDRAW_REMOTE_VIDEO", v, sizeof(v))) return;
++    int fps = atoi(v);
++    if (fps >= 5 && fps <= 240) g_video_fps = fps;
++    HANDLE t = CreateThread(NULL, 0, remote_video_listen, NULL, 0, NULL);
++    if (t) CloseHandle(t);
++}
++
 +void remote_ai_tick(void)
 +{
++    remote_video_start();
 +    remote_dump_tick(YR_FRAME);
 +    int frame = YR_FRAME;
 +    for (int i = 0; i < 32; i++)
@@ -792,7 +890,7 @@ index 3555058..34f5782 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1421,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1519,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -801,7 +899,7 @@ index 3555058..34f5782 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1465,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1563,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -810,7 +908,7 @@ index 3555058..34f5782 100644
          {
              return 0;
          }
-@@ -981,7 +1519,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1617,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {
