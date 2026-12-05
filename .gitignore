@@ -11,3 +11,5 @@ livekit-cloud.json
 .state.json
 .checkpoints/
 maps/
+.prefs.json
+.sizes.json

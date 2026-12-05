@@ -15,6 +15,10 @@ const SPEED_FPS = [60, 60, 30, 20, 15, 12, 10];
 const ALLY = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'];
 const DIFFICULTY = ['Hard', 'Medium', 'Easy']; // spawn.ini HouseHandicaps: 0 is the hardest
 const SAVE_EVERY = 60000;
+// Settings that can change while a match runs: the game looks these up each time it needs them, and every
+// game of the match changes them on the same frame (remote_option_apply in the cnc-ddraw patch). By spawn.ini key.
+const LIVE = { ShortGame: 1, MCVRedeploy: 2, BuildOffAlly: 4, BridgeDestroy: 5, Crates: 7, GameSpeed: 9 }, LIVE_AI_LEVEL = 10;
+const SIZES = [[1024, 768], [1280, 720], [1366, 768], [1600, 900], [1920, 1080]]; // what a seat's game can draw at
 const KEEP_CHECKPOINTS = 10, KEEP_MATCHES = 6, KEEP_OLD = 2; // a finished match keeps only its last two checkpoints
 
 // ---- ini files (the game's are Latin-1; order of sections and keys is kept) ----
@@ -47,11 +51,15 @@ function setIniValue(lines, section, key, value) {
   return out;
 }
 
-export function createMatches({ root, gameDir, log = console.log, onChange = () => {}, freeze = async () => false, save = async () => false, hold = async () => false, aiSeats = () => [], basePort = 51234, width = 1280, height = 720 }) {
+export function createMatches({ root, gameDir, log = console.log, onChange = () => {}, freeze = async () => false, save = async () => false, hold = async () => false, option = async () => ({ ok: false }), ready = async () => false, aiSeats = () => [], basePort = 51234, width = 1280, height = 720 }) {
   const SEATS = path.join(root, '.seats'), SAVES = path.join(root, '.checkpoints');
   const game = (...p) => path.join(gameDir, ...p);
   const seatDir = (n) => path.join(SEATS, `seat${n}`);
   let cat = null, current = null, busy = false, procs = [];
+  // the picture size of each seat's game, kept across matches (a game takes it when it starts)
+  const SIZE_FILE = path.join(root, '.sizes.json');
+  let sizes = {}; try { sizes = JSON.parse(fs.readFileSync(SIZE_FILE, 'utf8')) || {}; } catch { /* none yet */ }
+  const sizeOf = (n) => (SIZES.some(([w, h]) => w === sizes[n]?.[0] && h === sizes[n]?.[1]) ? sizes[n] : [width, height]);
 
   // ---- what can be chosen ----
   function catalog() {
@@ -95,6 +103,12 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
           def: id === 'cmbGameSpeedCap' ? 1 : +o.get('DefaultIndex') || 0, mode: o.get('DataWriteMode') || 'String', spawn: o.get('SpawnIniOption') });
       }
     }
+    // this host's own defaults: crates on and plenty of them, and the strongest computer players
+    const prefer = (id, def) => { const o = options.find((x) => x.id === id); if (o && def !== -1) o.def = def; };
+    prefer('chkCrates', true);
+    prefer('cmbCratesModifier', (options.find((x) => x.id === 'cmbCratesModifier')?.items || []).findIndex((x) => /Extreme/i.test(x)));
+    prefer('cmbAIModifier', (options.find((x) => x.id === 'cmbAIModifier')?.items || []).findIndex((x) => /Extreme AI\.ini$/i.test(x)));
+    for (const o of options) if (LIVE[o.spawn] && !o.ini) o.live = LIVE[o.spawn];
     let sides = [];
     for (const s of opts.values()) if (s.has('Sides')) sides = s.get('Sides').split(',');
     const colors = [...(opts.get('MPColors') || [])].map(([name, v]) => { const [r, g, b, index] = v.split(',').map(Number); return { name, rgb: [r, g, b], index }; });
@@ -105,7 +119,8 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
   function publicCatalog() {
     const c = catalog();
     return { maps: c.maps, modes: Object.keys(c.modes), forced: Object.fromEntries(Object.entries(c.modes).map(([k, v]) => [k, v.forced])),
-      options: c.options.map(({ id, type, text, def, labels }) => ({ id, type, text, def, labels })), sides: c.sides, colors: c.colors, difficulties: c.difficulties };
+      options: c.options.map(({ id, type, text, def, labels, live }) => ({ id, type, text, def, labels, live: !!live })), sides: c.sides, colors: c.colors, difficulties: c.difficulties,
+      sizes: SIZES, last: recentMatches().map((r) => readJson(path.join(matchDir(r.id), 'match.json'))?.asked).find(Boolean) || null };
   }
   const mapFile = (id) => (id.startsWith('own:') ? path.join(root, 'maps', path.basename(id.slice(4))) : game(`${id}.map`));
   const previewFile = (id) => (catalog().maps.some((m) => m.id === id && m.preview) ? game(`${id}.png`) : null);
@@ -120,6 +135,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     const players = (Array.isArray(q.players) ? q.players : []).slice(0, 8).map((p) => ({
       kind: p?.kind === 'ai' ? 'ai' : 'seat', computer: !!p?.computer, side: Number.isInteger(p?.side) ? p.side : -1, color: Number.isInteger(p?.color) ? p.color : -1,
       start: Number.isInteger(p?.start) ? p.start : -1, team: Number.isInteger(p?.team) && p.team >= 1 && p.team <= 4 ? p.team : 0, difficulty: [0, 1, 2].includes(p?.difficulty) ? p.difficulty : 0 }));
+    const asked = { map: map.id, mode, options: {}, players: players.map((p) => ({ ...p })) }; // as it was chosen ("random" still random), for the next setup
     const seats = players.filter((p) => p.kind === 'seat');
     if (!seats.length) throw new Error('A match needs at least one seat.');
     if (players.length < 2) throw new Error('A match needs at least two players.');
@@ -140,8 +156,9 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
       const forced = c.modes[mode].forced[o.id];
       if (forced !== undefined) v = o.type === 'check' ? yes(forced) : +forced;
       options[o.id] = o.type === 'check' ? (typeof v === 'boolean' ? v : o.def) : (Number.isInteger(v) && v >= 0 && v < o.items.length ? v : o.def);
+      if (forced === undefined && q.options?.[o.id] !== undefined) asked.options[o.id] = options[o.id];
     }
-    return { id: String(Math.floor(Math.random() * 2e9) + 1), map: map.id, mapName: map.name, mode, players: ordered, seats: seats.length, options, created: Date.now() };
+    return { id: String(Math.floor(Math.random() * 2e9) + 1), map: map.id, mapName: map.name, mode, players: ordered, seats: seats.length, options, asked, live: {}, created: Date.now() };
   }
 
   // ---- files of a plan ----
@@ -237,7 +254,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     };
     edit('ddraw.ini', 'ddraw', { windowed: 'true', fullscreen: 'false', width: '0', height: '0', border: 'true', posX: String(40 + (n - 1) * 60), posY: String(40 + (n - 1) * 60),
       savesettings: '0', resizable: 'false', noactivateapp: 'true', center_window: '0', maxfps: '60' });
-    edit('RA2MD.INI', 'Video', { ScreenWidth: String(width), ScreenHeight: String(height), 'Video.Windowed': 'True' });
+    edit('RA2MD.INI', 'Video', { ScreenWidth: String(sizeOf(n)[0]), ScreenHeight: String(sizeOf(n)[1]), 'Video.Windowed': 'True' });
     edit('RA2MD.INI', 'Debug', { SkipCreateAppMutex: 'True' });
     const dll = path.join(root, '.build', 'cnc-ddraw', 'bin', 'Release', 'ddraw.dll'); // the patched cnc-ddraw (host/build-ddraw.ps1)
     if (fs.existsSync(dll)) fs.copyFileSync(dll, path.join(dir, 'ddraw.dll'));
@@ -344,7 +361,9 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
         fs.writeFileSync(path.join(dir, 'spawn.ini'), files.spawns[n - 1], 'latin1');
         fs.writeFileSync(path.join(dir, 'spawnmap.ini'), files.mapText, 'latin1');
       }
-      current = { plan: pl, started: Date.now(), asked: Date.now(), ai: load ? load.ai || [] : null, paused: false, pausedAt: 0, pausedMs: 0, base: load ? load.index : -1, minutes0: load ? load.minutes || 0 : 0, loaded: load ? load.index : null };
+      current = { plan: pl, started: Date.now(), asked: Date.now(), ai: load ? load.ai || [] : null, paused: false, pausedAt: 0, pausedMs: 0, base: load ? load.index : -1, minutes0: load ? load.minutes || 0 : 0, loaded: load ? load.index : null,
+        waiting: !load && pl.players.some((p) => p.kind === 'seat' && !p.computer), // a new match with seats for people: stop at the start until they are ready
+        resend: load ? Object.keys(pl.live || {}) : [] }; // settings changed during the match: the games loaded from a checkpoint get them again
       // loading a checkpoint: the games wait when they have loaded and start together
       const held = load && pl.seats > 1 ? `ra2web-go-${Date.now()}` : '';
       if (held && !(await hold(held, pl.seats))) throw new Error('The host could not line the games up.');
@@ -366,6 +385,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     try { await closeGames(); current = null; prune(); } finally { busy = false; onChange(); }
   }
   async function pause(on) {
+    if (current && !on) current.waiting = false;
     if (!current || busy || current.paused === on) return;
     if (!(await freeze(on))) throw new Error(on ? 'The games could not be paused.' : 'The games could not be resumed.');
     if (!current) return;
@@ -374,16 +394,62 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     log(on ? 'match paused' : 'match resumed');
     onChange();
   }
+  // A new match stops as soon as all its games are in it, and waits there until someone says go.
+  let lining = false;
+  setInterval(async () => {
+    if (!current || busy || lining || current.paused) return;
+    const cur = current;
+    lining = true;
+    try {
+      if (cur.waiting) { if (await ready(cur.plan.seats) && current === cur && cur.waiting) await pause(true); }
+      else if (cur.resend.length) { // one at a time; a game that is not running yet is asked again later
+        const key = cur.resend[0], r = await option(key === 'aiLevel' ? LIVE_AI_LEVEL : LIVE[key], cur.plan.live[key]);
+        if (r.ok && current === cur) cur.resend.shift();
+      }
+    } catch { /* asked again in a moment */ } finally { lining = false; }
+  }, 1000).unref?.();
+
+  // ---- settings while the match runs ----
+  const liveOptions = () => catalog().options.filter((o) => o.live && catalog().modes[current.plan.mode]?.forced[o.id] === undefined);
+  async function setLive(id, value) {
+    if (!current || busy) throw new Error('No match is running.');
+    if (current.paused) throw new Error('Resume the match first.');
+    const pl = current.plan; let key, num;
+    if (id === 'aiLevel') { if (![0, 1, 2].includes(value)) throw new Error('No such difficulty.'); key = 'aiLevel'; num = value; }
+    else {
+      const o = liveOptions().find((x) => x.id === id);
+      if (!o) throw new Error('This setting cannot change during a match.');
+      if (o.type === 'check') { if (typeof value !== 'boolean') throw new Error('Bad value.'); num = value !== o.reversed ? 1 : 0; }
+      else { if (!Number.isInteger(value) || value < 0 || value >= o.items.length) throw new Error('Bad value.'); num = value; }
+      key = o.spawn;
+    }
+    const r = await option(key === 'aiLevel' ? LIVE_AI_LEVEL : LIVE[key], num);
+    if (!r.ok) throw new Error(r.wait ? 'The games are still starting. Try again in a moment.' : 'The games did not take the change.');
+    if (!current || current.plan !== pl) return;
+    pl.live = { ...(pl.live || {}), [key]: num };
+    if (id !== 'aiLevel') pl.options[id] = value; // a later start from a checkpoint is set up with it too
+    fs.writeFileSync(path.join(matchDir(pl.id), 'match.json'), JSON.stringify(pl));
+    log(`match setting ${key} = ${num}`);
+    onChange();
+  }
+  function setSize(seat, w, h) {
+    if (!SIZES.some(([a, b]) => a === w && b === h) || !Number.isInteger(seat) || seat < 1 || seat > 8) throw new Error('No such picture size.');
+    sizes[seat] = [w, h];
+    fs.writeFileSync(SIZE_FILE, JSON.stringify(sizes));
+    onChange();
+  }
+
   // a match the host did not start (seats launched by hand) or that ended: nothing to manage
   function gamesGone() { if (current && !busy && Date.now() - current.started > 20000) { current = null; prune(); onChange(); } }
 
   function state() {
     const cur = current && { id: current.plan.id, mapName: current.plan.mapName, mode: current.plan.mode, seats: current.plan.seats, players: current.plan.players.length,
-      started: current.started, paused: current.paused, loaded: current.loaded,
+      started: current.started, paused: current.paused, waiting: !!current.waiting, loaded: current.loaded,
+      options: Object.fromEntries(liveOptions().map((o) => [o.id, current.plan.options[o.id]])), aiLevel: current.plan.live?.aiLevel ?? 0,
       slots: current.plan.players.map((p) => ({ kind: p.kind, computer: p.computer, side: p.side, color: p.color, start: p.start, team: p.team, difficulty: p.difficulty })) };
-    return { busy, current: cur, recent: recentMatches() };
+    return { busy, current: cur, recent: recentMatches(), sizes: Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, sizeOf(n)])) };
   }
   // how a seat starts: as set up, or after a checkpoint the way it was when the checkpoint was made (the computer played it or not)
   const seatPlan = (n) => (current && current.plan.players[n - 1] && (current.ai ? { ...current.plan.players[n - 1], computer: current.ai.includes(n) } : current.plan.players[n - 1])) || null;
-  return { publicCatalog, previewFile, start, stop, rollback, pause, saveNow, state, seatPlan, gamesGone, get current() { return current; }, get busy() { return busy; } };
+  return { publicCatalog, previewFile, start, stop, rollback, pause, saveNow, setLive, setSize, state, seatPlan, gamesGone, get current() { return current; }, get busy() { return busy; } };
 }

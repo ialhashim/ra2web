@@ -319,6 +319,34 @@ def ai_job(ev):
     say(res)
 
 
+# A match setting changes while the match runs: {"t":"option","id":n,"all":[windows],"opt":number,"value":v}.
+# Every game gets the order with the same frame to do it on (see remote_option_apply in the cnc-ddraw patch).
+def option_job(ev):
+    res = {"t": "option", "id": ev.get("id"), "ok": False}
+    games = []
+    try:
+        hwnds = [int(h) for h in ev["all"]]
+        games = [Game(h) for h in hwnds]
+        frames = [g.frame if g.my_house() else 0 for g in games]
+        if min(frames) < AI_START or max(frames) - min(frames) > AI_LEAD // 2:
+            res.update(wait=True, err="games are still starting")
+            raise OSError(res["err"])
+        at = max(frames) + AI_LEAD
+        for h in hwnds:
+            u.PostMessageW(wintypes.HWND(h), WM_REMOTE_AI, at, 0x400 | (int(ev["opt"]) & 0xFF) | ((int(ev["value"]) & 0xFFFF) << 16))
+        end = time.time() + 10
+        while min(g.frame for g in games) <= at and time.time() < end:
+            time.sleep(0.01)
+        res.update(ok=min(g.frame for g in games) > at, at=at)
+        if not res["ok"]:
+            res["err"] = "game is not advancing"
+    except Exception as ex:
+        res["err"] = str(ex)
+    for g in games:
+        g.close()
+    say(res)
+
+
 # Pause: {"t":"freeze","id":n,"pids":[...],"on":true|false} suspends (or resumes) every game of the
 # match in one go. All of them stop within a moment of each other, so when they are released none has
 # run ahead of the others and the match carries on where it stopped.
@@ -369,6 +397,9 @@ for line in sys.stdin:
             continue
         if ev.get("t") == "freeze":
             say(freeze(ev))
+            continue
+        if ev.get("t") == "option":
+            threading.Thread(target=option_job, args=(ev,), daemon=True).start()
             continue
         if ev.get("t") in ("ai", "probe"):
             threading.Thread(target=ai_job, args=(ev,), daemon=True).start()

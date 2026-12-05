@@ -187,6 +187,18 @@ const releaseTimers = new Map();
 const OWNERS_FILE = path.join(ROOT, '.state.json');
 let owners = {}; try { owners = JSON.parse(fs.readFileSync(OWNERS_FILE, 'utf8')).owners || {}; } catch { /* first run */ }
 const saveOwners = () => { try { fs.writeFileSync(OWNERS_FILE, JSON.stringify({ owners })); } catch {} };
+// What each person set in their browser (volume, quality, the last match setup, ...), by name. The
+// public link changes with every host start and a browser keeps its settings per address, so the
+// host keeps a copy and hands it back when the person joins.
+const PREFS_FILE = path.join(ROOT, '.prefs.json'), PREF_KEYS = ['vol', 'muted', 'q', 'scale', 'pplOff', 'people', 'stats', 'setup'];
+let prefs = {}; try { prefs = JSON.parse(fs.readFileSync(PREFS_FILE, 'utf8')) || {}; } catch { /* first run */ }
+let prefsTimer = null;
+const prefKey = (name) => String(name || '').trim().toLowerCase();
+function setPref(name, k, v) {
+  if (!PREF_KEYS.includes(k) || typeof v !== 'string' || v.length > 8000 || !prefKey(name)) return;
+  (prefs[prefKey(name)] ||= {})[k] = v;
+  clearTimeout(prefsTimer); prefsTimer = setTimeout(() => { try { fs.writeFileSync(PREFS_FILE, JSON.stringify(prefs)); } catch {} }, 1000);
+}
 const connected = (identity) => [...clients].some((c) => c.identity === identity);
 function holdSeatFor(identity, ms) { // release the seat unless its player (re)connects in time
   clearTimeout(releaseTimers.get(identity));
@@ -518,6 +530,14 @@ const matches = createMatches({
   root: ROOT, gameDir: GAME_DIR, onChange: () => broadcastState(),
   // pause: every game of the match is frozen at the same instant (and released the same way), so none of them misses the others
   aiSeats: () => [...seats.values()].filter((s) => s.ai).map((s) => +s.info.seat),
+  // a setting changes in every game of the match on the same frame
+  option: async (opt, value) => { const all = [...seats.values()].map((s) => s.info.hwnd); if (!all.length || all.length < (matches.current?.plan.seats || 0)) return { ok: false, wait: true }; return askInjector({ t: 'option', all, opt, value }); },
+  // every game of a new match is found and has begun to run
+  ready: async (n) => {
+    if (seats.size < n) return false;
+    for (const s of seats.values()) { if (s.aiBusy) return false; const r = await askInjector({ t: 'probe', hwnd: s.info.hwnd }); if (!r.ok || !(r.frame >= 45)) return false; }
+    return true;
+  },
   hold: async (name, n) => !!(await askInjector({ t: 'hold', name, n })).ok,
   save: async () => { const s = [...seats.values()].find((x) => !x.over && x.ai !== true); /* the game only takes orders from a house a person plays */ if (!s) return false; const r = await askInjector({ t: 'save', hwnd: s.info.hwnd }); return !!r.ok; },
   freeze: async (on) => { const pids = [...seats.values()].map((s) => s.info.pid); if (!pids.length) return false; const r = await askInjector({ t: 'freeze', pids, on }); return !!r.ok; },
@@ -533,6 +553,8 @@ async function matchCommand(c, e) {
     else if (e.op === 'stop') { console.log(`${c.name} ends the match`); await matches.stop(); }
     else if (e.op === 'pause' || e.op === 'resume') await matches.pause(e.op === 'pause');
     else if (e.op === 'save') await matches.saveNow();
+    else if (e.op === 'set') { console.log(`${c.name} changes a match setting`); await matches.setLive(String(e.id), e.value); }
+    else if (e.op === 'size') matches.setSize(Number(e.seat), Number(e.w), Number(e.h));
     else if (e.op === 'rollback') { console.log(`${c.name} goes back to a checkpoint`); await matches.rollback(String(e.match || ''), Number(e.index)); }
     else return;
     tell({ ok: true });
@@ -571,7 +593,7 @@ const server = http.createServer(async (req, res) => {
     // The local LiveKit server is only reachable on the LAN, not through the tunnel.
     const remote = viaTunnel(req);
     return json(200, {
-      identity, name, sig: sign(identity), pub: pub(identity), code: session.code,
+      identity, name, sig: sign(identity), pub: pub(identity), code: session.code, prefs: prefs[prefKey(name)] || {},
       livekitUrl: lkCloud ? lkCloud.url : remote ? '' : `ws://${host}:${LK_PORT}`,
       livekitToken: await lkToken(pub(identity), name, { canPublish: true, canSubscribe: true }),
     });
@@ -676,6 +698,7 @@ wss.on('connection', (ws, req) => {
       case 'ping': return (via || c.fast).send(JSON.stringify({ t: 'pong', id: e.id }));
       case 'rtc': return directOffer(c, e, (m) => onMessage(m, null));
       case 'match': return void matchCommand(c, e);
+      case 'pref': return setPref(c.name, String(e.k), e.v);
       case 'watch': {
         const prev = seats.get(c.watch), next = seats.get(String(e.seat));
         c.watch = next ? next.info.seat : null;

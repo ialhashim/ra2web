@@ -51,6 +51,7 @@
   #banner.hide { opacity: 0; }
   #banner b { color: var(--accent); font-weight: 600; }
   #center { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); padding: 24px; pointer-events: none; }
+  #centerMsg { white-space: pre-line; }
   #center.veil { background: #0b0e12b0; color: var(--text); font-size: 18px; z-index: 3; }
   #center button { pointer-events: auto; display: block; margin: 12px auto 0; background: var(--accent); color: #04121f; border: 0; border-radius: 8px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
   #take { position: absolute; top: 54px; left: 50%; transform: translateX(-50%); display: none; gap: 8px; align-items: center; padding: 10px 18px; border: 0; border-radius: 999px; background: var(--accent); color: #04121f; font-weight: 600; cursor: pointer; box-shadow: 0 6px 24px #000a; white-space: nowrap; z-index: 4; }
@@ -115,6 +116,7 @@
   #players .pl > * { min-width: 0; width: 100%; } #players .pl span { color: var(--dim); text-align: right; }
   #players .head { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
   #options { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; }
+  #live { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 16px; align-items: end; margin-bottom: 6px; } #live label { display: flex; gap: 7px; align-items: center; } #live label.sel { display: grid; gap: 3px; color: var(--dim); font-size: 12px; } #live select { color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
   #options label { display: flex; gap: 7px; align-items: center; } #options label.sel { display: grid; gap: 3px; color: var(--dim); font-size: 12px; } #options select { color: var(--text); }
   #options .forced { opacity: .5; }
   .cp { display: flex; gap: 10px; align-items: center; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; background: var(--panel); }
@@ -142,23 +144,22 @@
 <div id="app">
   <div id="handle"></div>
   <nav id="rail">
-    <div id="seats" style="display:contents"></div>
+    <button class="rb" id="mat" data-tip="Match: set up, settings, checkpoints"></button>
+    <button class="rb" id="pau" data-tip="Pause the match for everyone" style="display:none"></button>
     <div class="sep"></div>
+    <div id="seats" style="display:contents"></div>
     <button class="rb" id="ctl" data-tip="Take control of this seat"></button>
     <button class="rb" id="rmb" data-tip="Next tap is a right-click" style="display:none"></button>
+    <button class="rb" id="ppl" data-tip="Show or hide players"></button>
+    <button class="rb" id="inv" data-tip="Copy invite link" style="display:none"></button>
     <div class="sep"></div>
     <button class="rb" id="snd" data-tip="Mute game sound"></button>
     <button class="rb" id="mic" data-tip="Microphone"></button>
     <button class="rb" id="cam" data-tip="Camera"></button>
-    <button class="rb" id="ppl" data-tip="Show or hide players"></button>
-    <button class="rb" id="inv" data-tip="Copy invite link" style="display:none"></button>
-    <div class="sep"></div>
-    <button class="rb" id="mat" data-tip="Match: set up, pause, checkpoints"></button>
-    <button class="rb" id="pau" data-tip="Pause the match for everyone" style="display:none"></button>
+    <button class="rb" id="fs" data-tip="Fullscreen (all game shortcuts work; hold Esc to leave)"></button>
+    <button class="rb" id="cfg" data-tip="Sound and picture settings"></button>
     <div class="spacer"></div>
     <div id="clock" title="Time since this game started"></div>
-    <button class="rb" id="fs" data-tip="Fullscreen (all game shortcuts work; hold Esc to leave)"></button>
-    <button class="rb" id="cfg" data-tip="Settings"></button>
   </nav>
   <main id="stage">
     <canvas id="game" tabindex="0" width="1280" height="720"></canvas>
@@ -225,7 +226,14 @@ const icon = (name) => `<svg viewBox="0 0 24 24"><path d="${IC[name]}"/></svg>`;
 for (const id of ['ctl', 'snd', 'mic', 'cam', 'ppl', 'inv', 'fs', 'cfg', 'rmb', 'mat', 'pau']) $(id).innerHTML = icon(id);
 
 // ---- remembered per browser: name, code, player id, preferences ----
-const store = { get: (k) => localStorage.getItem('ra2web.' + k) || '', set: (k, v) => localStorage.setItem('ra2web.' + k, v) };
+// The host keeps a copy of the preferences by name (PREFS): the public link is a new address every
+// time the host starts, and a browser remembers nothing for an address it has not seen.
+const PREFS = ['vol', 'muted', 'q', 'scale', 'pplOff', 'people', 'stats', 'setup'];
+let prefTimers = {};
+const store = { get: (k) => localStorage.getItem('ra2web.' + k) || '', set: (k, v) => {
+  localStorage.setItem('ra2web.' + k, v);
+  if (PREFS.includes(k)) { clearTimeout(prefTimers[k]); prefTimers[k] = setTimeout(() => send({ t: 'pref', k, v: String(v) }), 600); }
+} };
 if (!/^[a-z0-9]{8,32}$/.test(store.get('clientId'))) store.set('clientId', Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => (b % 36).toString(36)).join(''));
 const urlCode = new URLSearchParams(location.search).get('code') || '';
 $('code').value = urlCode || store.get('code'); $('name').value = store.get('name');
@@ -252,6 +260,9 @@ async function join(auto) {
     if (j.code) $('code').value = j.code;
     store.set('name', $('name').value); store.set('code', $('code').value); store.set('sig', j.sig);
     auth = j; me = j.pub;
+    let got = false; // what the host remembers and this browser does not
+    for (const k of PREFS) if (typeof j.prefs?.[k] === 'string' && !store.get(k)) { localStorage.setItem('ra2web.' + k, j.prefs[k]); got = true; }
+    if (got) showPrefs();
     $('join').style.display = 'none'; $('app').style.display = 'grid'; $('who').textContent = `${j.name} · session ${$('code').value}`;
     audioInit(); connectWs(); connectVoice();
   } catch (e) {
@@ -351,7 +362,11 @@ function onControl(m) {
   else if (wanted && has(wanted) && watching !== wanted) watch(wanted);
   else if (!has(watching)) watch(state.seats[0].seat, true);
   const paused = !!state.match.current?.paused && state.seats.length > 0;
-  if (paused) center('The match is paused.', { label: 'Resume', fn: () => send({ t: 'match', op: 'resume' }) });
+  if (paused && state.match.current.waiting) {
+    const who = state.seats.map((s) => `Seat ${s.seat}: ${s.controllerName || (state.match.current.slots[s.seat - 1]?.computer ? 'the computer' : 'free')}`).join('\n');
+    center(`The match is ready. Take your seats.\n\n${who}`, { label: 'Start the match', fn: () => send({ t: 'match', op: 'resume' }) });
+  }
+  else if (paused) center('The match is paused.', { label: 'Resume', fn: () => send({ t: 'match', op: 'resume' }) });
   else if (pausedShown) center('');
   pausedShown = paused; $('center').classList.toggle('veil', paused);
   if (before && !mySeat()) toast('You no longer control a seat.');
@@ -390,7 +405,7 @@ function paint() {
   if (latest) {
     if (GW !== latest.displayWidth || GH !== latest.displayHeight) { GW = latest.displayWidth; GH = latest.displayHeight; applyScale(); }
     ctx.imageSmoothingEnabled = false; ctx.drawImage(latest, 0, 0, game.width, game.height); /* 2x: enlarged here, nearest neighbour */ latest.close(); latest = null;
-    if ($('centerMsg').textContent) center('');
+    if ($('centerMsg').textContent && !pausedShown) center(''); // a paused match keeps its message over the still picture
   }
   requestAnimationFrame(paint);
 }
@@ -647,9 +662,17 @@ $('ppl').onclick = $('pplToggle').onclick = () => { const h = $('people').classL
 if (store.get('people') === '0') $('people').classList.add('hidden');
 $('ppl').classList.toggle('on', !$('people').classList.contains('hidden'));
 $('inv').onclick = () => navigator.clipboard.writeText(state.invite).then(() => toast('Invite link copied. Anyone with it can join.'), () => prompt('Invite link', state.invite));
-$('cfg').onclick = (e) => { e.stopPropagation(); $('pop').classList.toggle('open'); };
+$('cfg').onclick = (e) => { e.stopPropagation(); const pop = $('pop'); pop.classList.toggle('open'); pop.style.bottom = 'auto'; pop.style.top = `${Math.max(8, Math.min($('cfg').getBoundingClientRect().top, innerHeight - pop.offsetHeight - 8))}px`; };
 document.addEventListener('pointerdown', (e) => { if (!$('pop').contains(e.target) && e.target !== $('cfg')) $('pop').classList.remove('open'); });
 $('showStats').checked = store.get('stats') === '1';
+function showPrefs() { // the controls follow what is stored
+  $('vol').value = store.get('vol') || 80; applyVolume();
+  $('q').value = QUALITIES.indexOf(quality()); showQ();
+  $('scale').value = store.get('scale') || 'auto'; applyScale();
+  $('showPpl').checked = store.get('pplOff') !== '1'; $('people').classList.toggle('off', store.get('pplOff') === '1');
+  $('people').classList.toggle('hidden', store.get('people') === '0'); $('ppl').classList.toggle('on', store.get('people') !== '0');
+  $('showStats').checked = store.get('stats') === '1';
+}
 $('showStats').onchange = () => store.set('stats', $('showStats').checked ? '1' : '0');
 $('leave').onclick = () => { store.set('code', ''); store.set('seat', ''); location.href = location.pathname; };
 // Fullscreen also locks the keyboard to the page where the browser supports it (Chrome, Edge), so
@@ -740,6 +763,28 @@ $('matchClose').onclick = () => { $('matchPanel').classList.remove('open'); game
 $('tabNow').onclick = () => showTab('now'); $('tabNew').onclick = () => showTab('new');
 $('pau').onclick = () => send({ t: 'match', op: state.match.current?.paused ? 'resume' : 'pause' });
 
+// What can change while the match runs. Game settings take effect in every game at once; the picture
+// size of a seat is taken by its game when it starts, so it needs a start from a checkpoint.
+function liveSettings(cur, m) {
+  const box = el('div', { id: 'live' }), off = m.busy || cur.paused || !state.seats.length;
+  const set = (id, value) => send({ t: 'match', op: 'set', id, value });
+  const pick = (text, list, value, change, disabled = off) => el('label', { className: 'sel' }, [text, el('select', { disabled, onchange: (ev) => change(ev.target.value) }, options(list, value))]);
+  for (const o of (catalog?.options || []).filter((x) => x.live && cur.options[x.id] !== undefined)) {
+    if (o.type === 'check') box.append(el('label', {}, [el('input', { type: 'checkbox', checked: cur.options[o.id], disabled: off, onchange: (ev) => set(o.id, ev.target.checked) }), o.text]));
+    else box.append(pick(o.text, o.labels.map((x, n) => [n, x]), cur.options[o.id], (v) => set(o.id, +v)));
+  }
+  box.append(pick('Computer players', ['Hard', 'Medium', 'Easy'].map((x, n) => [n, x]), cur.aiLevel, (v) => set('aiLevel', +v)));
+  const sizes = catalog?.sizes || [];
+  for (const s of state.seats) {
+    const now = `${s.w}x${s.h}`, want = (m.sizes?.[s.seat] || [s.w, s.h]).join('x');
+    box.append(pick(`Picture of seat ${s.seat}${want !== now ? ' (after the next checkpoint start)' : ''}`, sizes.map(([w, h]) => [`${w}x${h}`, `${w} × ${h}`]), want,
+      (v) => { const [w, h] = v.split('x').map(Number); send({ t: 'match', op: 'size', seat: +s.seat, w, h }); }, m.busy));
+  }
+  if (!catalog) { box.append(el('div', { style: 'color:var(--dim)', textContent: 'Loading…' })); fetchCatalog().then(() => renderMatch()); }
+  else if (off && !m.busy) box.append(el('div', { style: 'color:var(--dim);grid-column:1/-1', textContent: cur.paused ? 'Game settings can change when the match is running again.' : '' }));
+  return box;
+}
+
 function renderMatch() {
   const m = state.match, cur = m.current;
   $('pau').style.display = cur && state.seats.length ? '' : 'none';
@@ -756,6 +801,7 @@ function renderMatch() {
         el('button', { className: 'go', textContent: cur.paused ? 'Resume' : 'Pause for everyone', disabled: m.busy || !state.seats.length, onclick: () => send({ t: 'match', op: cur.paused ? 'resume' : 'pause' }) }),
         el('button', { textContent: 'Save a checkpoint now', disabled: m.busy || cur.paused || !state.seats.length, onclick: () => { send({ t: 'match', op: 'save' }); toast('Saving…'); } }),
         el('button', { className: 'danger', textContent: 'End match', disabled: m.busy, onclick: () => { if (confirm('Close all games of this match? Its checkpoints are kept.')) send({ t: 'match', op: 'stop' }); } })]),
+      el('h3', { textContent: 'Settings' }), liveSettings(cur, m),
       el('h3', { textContent: 'Checkpoints of this match' }));
     const cps = (m.recent.find((r) => r.id === cur.id)?.checkpoints || []).slice().reverse();
     if (!cps.length) box.append(el('div', { style: 'color:var(--dim)', textContent: 'The first one appears after about a minute of play.' }));
@@ -770,12 +816,16 @@ function renderMatch() {
   }
 }
 
+let catalogAsked = null;
+const fetchCatalog = () => (catalogAsked ||= fetch(`/api/catalog?id=${encodeURIComponent(auth.identity)}&sig=${encodeURIComponent(auth.sig)}`).then((r) => r.json()).then((c) => { catalog = c; }).catch(() => { catalogAsked = null; }));
 async function loadCatalog() {
-  if (catalog) return drawSetup();
+  if (setup) return drawSetup();
   $('matchNote').textContent = 'Loading the map list…';
-  try { catalog = await (await fetch(`/api/catalog?id=${encodeURIComponent(auth.identity)}&sig=${encodeURIComponent(auth.sig)}`)).json(); }
-  catch { $('matchNote').textContent = 'The host did not send its map list.'; return; }
+  await fetchCatalog();
+  if (!catalog) { $('matchNote').textContent = 'The host did not send its map list.'; return; }
   try { setup = JSON.parse(store.get('setup')); } catch { setup = null; }
+  // nothing remembered for this person: the setup of the last match played on this host
+  if ((!setup || !catalog.maps.some((x) => x.id === setup.map)) && catalog.last && catalog.maps.some((x) => x.id === catalog.last.map)) setup = { count: 0, ...catalog.last };
   if (!setup || !catalog.maps.some((x) => x.id === setup.map)) setup = { map: (catalog.maps.find((x) => x.max >= 4 && x.modes.includes('Battle')) || catalog.maps[0]).id, mode: '', count: 0, options: {}, players: [{ kind: 'seat' }, { kind: 'seat', computer: true }] };
   $('mapCount').replaceChildren(...options([[0, 'Any size'], ...[2, 3, 4, 5, 6, 7, 8].map((n) => [n, `${n} players`])], setup.count || 0));
   drawSetup();

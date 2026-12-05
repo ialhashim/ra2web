@@ -308,10 +308,10 @@ index 33655c1..5364e49 100644
  {
      if (rclsid && riid)
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..b753722 100644
+index 3555058..5f02dbd 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,874 @@
+@@ -16,8 +16,921 @@
  #include "versionhelpers.h"
  
  
@@ -705,6 +705,51 @@ index 3555058..b753722 100644
 +    }
 +}
 +
++/* ra2web: a setting of the match changed while it runs. Like a takeover, the order names a frame and
++   every game does it on that frame, so they stay in step. Only settings the game looks up each time
++   it needs them (SessionClass::Config, the same as GameModeOptionsClass::Instance at 0xA8B250), the
++   game speed, and the difficulty of the computer players. */
++static int g_ai_level; /* HouseClass difficulty for computer players: 0 hard, 1 medium, 2 easy */
++static void remote_option_apply(int id, int value)
++{
++    BYTE* config = (BYTE*)0xA8B250;
++    switch (id)
++    {
++    case 1: config[0x12] = value != 0; break;  /* ShortGame */
++    case 2: config[0xD0] = value != 0; break;  /* MCVRedeploy */
++    case 4: config[0x14] = value != 0; break;  /* BuildOffAlly */
++    case 5: config[0x10] = value != 0; break;  /* BridgeDestruction */
++    case 6: config[0xCC] = value != 0; break;  /* AlliesAllowed */
++    case 7: config[0x11] = value != 0; break;  /* Crates */
++    case 9:                                    /* game speed: 0 fastest .. 6 slowest */
++        if (value < 0 || value > 6) break;
++        *(int*)(config + 0x18) = value;
++        *(int*)0xA8EB60 = value;               /* GameOptionsClass::Instance.GameSpeed */
++        {   /* A network match is paced by the frame rate worked out from the speed when it started.
++               Only that one: the "precalc" pair next to it is a pending change the game applies
++               together with a new MaxAhead, and writing a rate there with no MaxAhead stops the match. */
++            static const int fps[7] = { 60, 60, 30, 20, 15, 12, 10 };
++            *(int*)0xA8B558 = fps[value];      /* SessionClass::DesiredFrameRate */
++        }
++        break;
++    case 10:                                   /* difficulty of every computer player, also of houses taken over later */
++    {
++        if (value < 0 || value > 2) break;
++        g_ai_level = value;
++        DWORD* hv = YR_HOUSES;
++        for (int i = 0; i < (int)hv[4] && i < 32; i++)
++        {
++            BYTE* h = ((BYTE**)hv[1])[i];
++            if (!h || IsBadWritePtr(h, 0x5800) || h[H_HUMAN] || h[H_DEFEATED]) continue;
++            BYTE* type = *(BYTE**)(h + 0x34);
++            if (!type || IsBadReadPtr(type + 0x1A6, 1) || type[0x1A6]) continue; /* HouseTypeClass::MultiplayPassive: not a player */
++            ((void(__fastcall*)(void*, void*, int))0x4F6EC0)(h, NULL, value);     /* HouseClass::AssignHandicap */
++        }
++        break;
++    }
++    }
++}
++
 +static void remote_ai_apply(int idx, int ai)
 +{
 +    static BOOL noted;
@@ -733,7 +778,7 @@ index 3555058..b753722 100644
 +           for the way back. */
 +        memcpy(g_ai_was[idx].handicap, h + 0x184, sizeof(g_ai_was[idx].handicap));
 +        memcpy(g_ai_was[idx].team_delay, h + 0x5798, sizeof(g_ai_was[idx].team_delay)); /* TeamDelayTimer */
-+        ((void(__fastcall*)(void*, void*, int))0x4F6EC0)(h, NULL, 0);
++        ((void(__fastcall*)(void*, void*, int))0x4F6EC0)(h, NULL, g_ai_level);
 +
 +        remote_ai_free_units(h, 1);
 +        remote_ai_pick_enemy(h, idx);
@@ -1052,8 +1097,9 @@ index 3555058..b753722 100644
 +        if (i < 0) break;
 +        /* frame > wanted means this game was sent the order too late: acting now would put it out of
 +           step with the others, so skip it and say so. */
-+        if (frame == g_ai_todo[i].frame) remote_ai_apply(g_ai_todo[i].house, g_ai_todo[i].ai);
-+        if (frame == g_ai_todo[i].frame && g_ai_todo[i].ai && g_dump == INVALID_HANDLE_VALUE && GetEnvironmentVariable("CNC_DDRAW_REMOTE_DUMPALL", NULL, 0))
++        if (frame == g_ai_todo[i].frame && g_ai_todo[i].house >= 100) remote_option_apply(g_ai_todo[i].house - 100, g_ai_todo[i].ai); /* a setting: after the takeovers of this frame */
++        else if (frame == g_ai_todo[i].frame) remote_ai_apply(g_ai_todo[i].house, g_ai_todo[i].ai);
++        if (frame == g_ai_todo[i].frame && g_ai_todo[i].house < 100 && g_ai_todo[i].ai && g_dump == INVALID_HANDLE_VALUE && GetEnvironmentVariable("CNC_DDRAW_REMOTE_DUMPALL", NULL, 0))
 +        {
 +            g_dump = CreateFileA("ra2web-dump.bin", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 +            g_dump_until = frame + 900; g_dump_house = g_ai_todo[i].house; g_dump_last = -1;
@@ -1164,8 +1210,9 @@ index 3555058..b753722 100644
 +            if (yr_build_ok() && g_ai_todo_n < 64)
 +            {
 +                g_ai_todo[g_ai_todo_n].frame = (int)wParam;
-+                g_ai_todo[g_ai_todo_n].house = (int)(lParam & 0xFF);
-+                g_ai_todo[g_ai_todo_n].ai = (int)((lParam >> 8) & 1);
++                /* 0x400: a setting (number in the low byte, value in the high word), kept as house 100 + number */
++                g_ai_todo[g_ai_todo_n].house = (int)(lParam & 0xFF) + ((lParam & 0x400) ? 100 : 0);
++                g_ai_todo[g_ai_todo_n].ai = (lParam & 0x400) ? (int)((lParam >> 16) & 0xFFFF) : (int)((lParam >> 8) & 1);
 +                g_ai_todo_n++;
 +            }
 +            return 0;
@@ -1186,7 +1233,7 @@ index 3555058..b753722 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1749,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1796,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -1195,7 +1242,7 @@ index 3555058..b753722 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1793,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1840,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -1204,7 +1251,7 @@ index 3555058..b753722 100644
          {
              return 0;
          }
-@@ -981,7 +1847,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1894,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {
