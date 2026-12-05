@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { WebSocketServer } from 'ws';
 import nodeDataChannel from 'node-datachannel';
 import { createMatches } from './match.mjs';
@@ -119,7 +119,11 @@ function startTunnel() {
   const alive = (pid) => { try { return /cloudflared/i.test(execFileSync('tasklist', ['/FI', `PID eq ${Number(pid)}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8' })); } catch { return false; } };
   const announce = (url, pid) => {
     publicUrl = url; console.log(`public link: ${publicUrl}/?code=${session.code}`); broadcastState();
-    const watch = setInterval(() => { if (alive(pid)) return; clearInterval(watch); publicUrl = ''; console.log('tunnel stopped - starting a new one'); broadcastState(); startTunnel(); }, 10_000);
+    // asked without waiting: a check that blocks this process holds up the video of every seat for its ~100 ms
+    const watch = setInterval(() => execFile('tasklist', ['/FI', `PID eq ${Number(pid)}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8' }, (err, out) => {
+      if (!err && /cloudflared/i.test(out)) return;
+      clearInterval(watch); publicUrl = ''; console.log('tunnel stopped - starting a new one'); broadcastState(); startTunnel();
+    }), 10_000);
   };
   let saved = null; try { saved = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* none */ }
   if (saved && saved.port === PORT && saved.url && alive(saved.pid)) return announce(saved.url, saved.pid);
