@@ -308,10 +308,10 @@ index 33655c1..5364e49 100644
  {
      if (rclsid && riid)
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..d1b3b3f 100644
+index 3555058..b753722 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,865 @@
+@@ -16,8 +16,874 @@
  #include "versionhelpers.h"
  
  
@@ -390,7 +390,7 @@ index 3555058..d1b3b3f 100644
 +#define H_IQ2 0x24C
 +#define H_DEFEATED 0x1F5
 +
-+static struct { int frame; int house; int ai; } g_ai_todo[8];
++static struct { int frame; int house; int ai; } g_ai_todo[64];
 +static int g_ai_todo_n;
 +static struct { BOOL saved; int iq, iq2; BYTE production, autocreate, incontrol; BYTE handicap[0x1D0 - 0x184]; int team_delay[3]; int again; } g_ai_was[32];
 +#define AI_SWEEP 900       /* frames between two looks at the idle units of a computer-played house */
@@ -1038,9 +1038,18 @@ index 3555058..d1b3b3f 100644
 +        }
 +    }
 +    if (!g_ai_todo_n) return;
-+    for (int i = 0; i < g_ai_todo_n; )
++    /* The orders due now, lowest house first. Each game gets them in whatever order they happened to
++       be posted, and taking a house over draws random numbers and gives units orders, so two houses
++       taken over on one frame in a different order in two games put those games out of step for
++       good (measured with eight seats: all eight orders on one frame, the games split in two groups
++       and the match stopped; a checkpoint taken after that loads into the same split). */
++    for (;;)
 +    {
-+        if (frame < g_ai_todo[i].frame) { i++; continue; }
++        int i = -1;
++        for (int k = 0; k < g_ai_todo_n; k++)
++            if (frame >= g_ai_todo[k].frame && (i < 0 || g_ai_todo[k].house < g_ai_todo[i].house
++                || (g_ai_todo[k].house == g_ai_todo[i].house && g_ai_todo[k].frame < g_ai_todo[i].frame))) i = k;
++        if (i < 0) break;
 +        /* frame > wanted means this game was sent the order too late: acting now would put it out of
 +           step with the others, so skip it and say so. */
 +        if (frame == g_ai_todo[i].frame) remote_ai_apply(g_ai_todo[i].house, g_ai_todo[i].ai);
@@ -1152,7 +1161,7 @@ index 3555058..d1b3b3f 100644
 +        }
 +        if (uMsg == WM_REMOTE_AI)
 +        {
-+            if (yr_build_ok() && g_ai_todo_n < 8)
++            if (yr_build_ok() && g_ai_todo_n < 64)
 +            {
 +                g_ai_todo[g_ai_todo_n].frame = (int)wParam;
 +                g_ai_todo[g_ai_todo_n].house = (int)(lParam & 0xFF);
@@ -1177,7 +1186,7 @@ index 3555058..d1b3b3f 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1740,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1749,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -1186,7 +1195,7 @@ index 3555058..d1b3b3f 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1784,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1793,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -1195,7 +1204,7 @@ index 3555058..d1b3b3f 100644
          {
              return 0;
          }
-@@ -981,7 +1838,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1847,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {
