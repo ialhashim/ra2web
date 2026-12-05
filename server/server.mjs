@@ -409,6 +409,30 @@ function scanSeats() {
 // Games launched together share the Seed in their spawn.ini: that is "the same match".
 function spawnValue(exe, key, none) { try { return new RegExp(`^${key}=(.*)$`, 'm').exec(fs.readFileSync(path.join(path.dirname(exe), 'spawn.ini'), 'utf8'))[1].trim(); } catch { return none; } }
 function matchOf(exe) { return spawnValue(exe, 'Seed', 'unknown'); }
+// End of a match. Every game then shows the same score screen and would sit on it until somebody
+// presses Continue - also the games nobody is looking at. So the lowest seat of the match keeps its
+// score screen and the other games are closed: everybody's browser falls back to the seat that is
+// left, and all look at the one score screen together. The game says in its log when it gets there.
+function scoreScreenUp(info) {
+  try {
+    const file = path.join(info.dir, 'debug', 'debug.log'), st = fs.statSync(file);
+    if (st.mtimeMs < info.started) return false; // still the log of the game before this one
+    const fd = fs.openSync(file, 'r'), buf = Buffer.alloc(Math.min(st.size, 32768));
+    try { fs.readSync(fd, buf, 0, buf.length, st.size - buf.length); } finally { fs.closeSync(fd); }
+    return buf.includes('ready to proceed to score screen');
+  } catch { return false; }
+}
+function matchesOver() {
+  for (const s of seats.values()) {
+    if (s.over || !s.info.dir || !scoreScreenUp(s.info)) continue;
+    const all = [...seats.values()].filter((o) => o.info.match === s.info.match).sort((a, b) => a.info.seat - b.info.seat);
+    console.log(`match over: score screen stays on seat${all[0].info.seat}`);
+    for (const o of all) {
+      o.over = true; o.aiOff = true; // nothing left for a computer player to do
+      if (o !== all[0]) try { process.kill(o.info.pid); } catch {}
+    }
+  }
+}
 function seatsFound(out) {
   {
     {
@@ -418,7 +442,7 @@ function seatsFound(out) {
         const m = exe && /seat(\d+)/i.exec(exe);
         if (!m || !Number(hwnd)) continue;
         const old = seats.get(m[1]);
-        if (Number(w) > 100) found.set(m[1], { seat: m[1], pid: +pid, hwnd: +hwnd, w: +w & ~1, h: +h & ~1, started: +started || 0, match: matchOf(exe), players: +spawnValue(exe, 'PlayerCount', 0) || 0 });
+        if (Number(w) > 100) found.set(m[1], { seat: m[1], pid: +pid, hwnd: +hwnd, w: +w & ~1, h: +h & ~1, started: +started || 0, match: matchOf(exe), players: +spawnValue(exe, 'PlayerCount', 0) || 0, dir: path.dirname(exe) });
         else if (old && old.info.pid === +pid) found.set(m[1], old.info); // minimised for a moment: same game, keep the seat as it is
       }
       let changed = false;
@@ -433,6 +457,7 @@ function seatsFound(out) {
         }
         else if (s.info.hwnd !== info.hwnd || s.info.w !== info.w || s.info.h !== info.h) { s.info = info; s.stopVideo(); s.stopAudio(); s.syncVideo(); changed = true; }
       }
+      matchesOver();
       if (changed) { broadcastState(); trackCursors(); }
     }
   }

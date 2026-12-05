@@ -99,7 +99,7 @@ for ($n = $FirstSeat; $n -lt $FirstSeat + $Seats; $n++) {
         'AlliesAllowed=True', 'BridgeDestroy=True', 'BuildOffAlly=True', 'Ra2Mode=False', 'Crates=False',
         'AutoSaveInterval=1800', 'AutoSaveCount=5', 'ShowMPSaveGameButton=True', 'Credits=10000', 'UnitCount=0',
         "GameSpeed=$GameSpeed", 'Bases=Yes', 'FogOfWar=No', 'ReconnectTimeout=1400', 'Superweapons=True',
-        'ContinueWithoutHumans=True', 'SkipScoreScreen=True', ''
+        'ContinueWithoutHumans=True', 'SkipScoreScreen=False', ''
     )
     $o = 1
     for ($m = $FirstSeat; $m -lt $FirstSeat + $Seats; $m++) {
