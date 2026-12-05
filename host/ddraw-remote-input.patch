@@ -242,10 +242,10 @@ index 33655c1..ff07d0d 100644
      {
          return 0;
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..d39029b 100644
+index 3555058..92f0722 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,393 @@
+@@ -16,8 +16,422 @@
  #include "versionhelpers.h"
  
  
@@ -326,7 +326,7 @@ index 3555058..d39029b 100644
 +
 +static struct { int frame; int house; int ai; } g_ai_todo[8];
 +static int g_ai_todo_n;
-+static struct { BOOL saved; int iq, iq2; BYTE production, autocreate, incontrol; } g_ai_was[32];
++static struct { BOOL saved; int iq, iq2; BYTE production, autocreate, incontrol; BYTE handicap[0x1D0 - 0x184]; int team_delay[3]; } g_ai_was[32];
 +
 +static void remote_ai_log(const char* what, int house, int ai, int want, int frame)
 +{
@@ -414,7 +414,7 @@ index 3555058..d39029b 100644
 +    DWORD* hv = YR_HOUSES;
 +    if (idx < 0 || idx >= (int)hv[4] || idx >= 32) return;
 +    BYTE* h = ((BYTE**)hv[1])[idx];
-+    if (!h || IsBadWritePtr(h, 0x250) || h[H_DEFEATED] || !remote_ai_patch_game()) return;
++    if (!h || IsBadWritePtr(h, 0x5800) || h[H_DEFEATED] || !remote_ai_patch_game()) return;
 +
 +    if (ai)
 +    {
@@ -425,6 +425,33 @@ index 3555058..d39029b 100644
 +        int max_iq = YR_RULES ? *(int*)(YR_RULES + 0x1434) : 5; /* RulesClass::MaxIQLevels */
 +        h[H_HUMAN] = 0; h[H_INCONTROL] = 0; h[H_PRODUCTION] = 1; h[H_AUTOCREATE] = 1;
 +        *(int*)(h + H_IQ) = max_iq; *(int*)(h + H_IQ2) = max_iq;
++
++        /* A person's house has the middle difficulty. A computer player left at that forms attack
++           teams five times less often than the hardest one and skips most of its attack plans, so it
++           builds a base and then mostly stands around. Give it the hardest setting, as the game does
++           for its own computer players (HouseClass::AssignHandicap, which only fills in the house's
++           difficulty, its multipliers and the time to the next team), and keep the person's values
++           for the way back. */
++        memcpy(g_ai_was[idx].handicap, h + 0x184, sizeof(g_ai_was[idx].handicap));
++        memcpy(g_ai_was[idx].team_delay, h + 0x5798, sizeof(g_ai_was[idx].team_delay)); /* TeamDelayTimer */
++        ((void(__fastcall*)(void*, void*, int))0x4F6EC0)(h, NULL, 0);
++
++        /* Units that belong to no team - everything a person built, and the members of the teams
++           disbanded when a person took the house back - count as "free to be recruited". The
++           computer then believes its new teams are already staffed and builds nothing for them, but
++           these teams do not recruit, so they wait forever and block every other attack plan.
++           Take the free units off that list: they stay where they are and defend, and the computer
++           builds its teams from scratch, as it does in a match it played from the start. */
++        DWORD* tv = (DWORD*)0xA8EC78; /* TechnoClass::Array */
++        for (int t = 0; t < (int)tv[4]; t++)
++        {
++            BYTE* unit = ((BYTE**)tv[1])[t];
++            if (!unit || IsBadWritePtr(unit, 0x5D8) || *(BYTE**)(unit + 0x21C) != h) continue;
++            DWORD kind = *(DWORD*)unit; /* infantry, vehicle or aircraft: the kinds that can be in a team */
++            if (kind != 0x7EB058 && kind != 0x7F5C70 && kind != 0x7E22A4) continue;
++            if (*(void**)(unit + 0x5D4)) continue; /* FootClass::Team */
++            unit[0x420] = 0; unit[0x421] = 0;      /* TechnoClass::RecruitableA, RecruitableB */
++        }
 +
 +        /* A house a person has played has no base plan (the list of buildings the computer works
 +           through): the game writes one only for houses that start as computer players. Without it
@@ -466,6 +493,8 @@ index 3555058..d39029b 100644
 +        if (h[H_HUMAN] || !g_ai_was[idx].saved) return; /* only undo our own switch */
 +        h[H_HUMAN] = 1; h[H_INCONTROL] = g_ai_was[idx].incontrol; h[H_PRODUCTION] = g_ai_was[idx].production; h[H_AUTOCREATE] = g_ai_was[idx].autocreate;
 +        *(int*)(h + H_IQ) = g_ai_was[idx].iq; *(int*)(h + H_IQ2) = g_ai_was[idx].iq2;
++        memcpy(h + 0x184, g_ai_was[idx].handicap, sizeof(g_ai_was[idx].handicap));
++        memcpy(h + 0x5798, g_ai_was[idx].team_delay, sizeof(g_ai_was[idx].team_delay));
 +        h[0x1FC] = 1; /* RecheckTechTree, as after any new building: the player's sidebar catches up with what the computer built */
 +
 +        /* Disband the computer's teams of this house (delete, as the game does when a team is done:
@@ -639,7 +668,7 @@ index 3555058..d39029b 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1268,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1297,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -648,7 +677,7 @@ index 3555058..d39029b 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1312,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1341,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -657,7 +686,7 @@ index 3555058..d39029b 100644
          {
              return 0;
          }
-@@ -981,7 +1366,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1395,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {
