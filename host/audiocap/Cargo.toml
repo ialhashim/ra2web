@@ -1,0 +1,11 @@
+[package]
+name = "audiocap"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wasapi = "0.28"
+windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation"] }
+
+[profile.release]
+opt-level = 2

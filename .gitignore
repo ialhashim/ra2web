@@ -1,0 +1,11 @@
+.seats/
+node_modules/
+__pycache__/
+*.log
+.venv/
+.tmp/
+.build/
+.tools/
+.session.json
+livekit-cloud.json
+.state.json

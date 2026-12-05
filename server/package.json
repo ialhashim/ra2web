@@ -1,0 +1,14 @@
+{
+  "name": "ra2web-host",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@livekit/rtc-node": "^1.2.3",
+    "livekit-client": "^2.26.2",
+    "livekit-server-sdk": "^2.20.1",
+    "ws": "^8.18.0"
+  }
+}

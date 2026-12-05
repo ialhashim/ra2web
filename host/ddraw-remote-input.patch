@@ -1,0 +1,395 @@
+diff --git a/inc/wndproc.h b/inc/wndproc.h
+index 4af4f7e..615d829 100644
+--- a/inc/wndproc.h
++++ b/inc/wndproc.h
+@@ -11,6 +11,13 @@
+ #define WM_TOGGLE_MAXIMIZE WM_APP+118
+ #define WM_RESTORE_STYLE WM_APP+119
+ 
++/* ra2web: remote input mode. Input arrives only as WM_REMOTE_INPUT posted by the host agent:
++   wParam = MAKEWPARAM(original wParam low word, original message), lParam = original lParam.
++   Local mouse/keyboard is ignored and the real cursor is never locked or read. */
++#define WM_REMOTE_INPUT (WM_APP+0x52A)
++extern BOOL g_remote_input;
++extern BYTE g_remote_keys[256];
++
+ #define IDT_TIMER_LEAVE_BNET 541287654
+ #define IDT_TIMER_LINUX_FIX_WINDOW_SIZE 345267753
+ 
+diff --git a/src/dllmain.c b/src/dllmain.c
+index 8832177..d6dbde0 100644
+--- a/src/dllmain.c
++++ b/src/dllmain.c
+@@ -14,6 +14,7 @@
+ #include "versionhelpers.h"
+ #include "delay_imports.h"
+ #include "keyboard.h"
++#include "wndproc.h"
+ 
+ 
+ /* export for cncnet cnc games */
+@@ -36,6 +37,8 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
+ 
+         delay_imports_init();
+ 
++        g_remote_input = GetEnvironmentVariable("CNC_DDRAW_REMOTE_INPUT", NULL, 0) != 0;
++
+         if (GetEnvironmentVariable("cnc_ddraw_config_init", NULL, 0))
+         {
+             cfg_load();
+diff --git a/src/hook.c b/src/hook.c
+index 29846c7..65e6e41 100644
+--- a/src/hook.c
++++ b/src/hook.c
+@@ -17,6 +17,109 @@
+ 
+ BOOL g_hook_active;
+ 
++/* ra2web: DirectSound mutes an app's buffers while its window is not in the foreground. Streamed
++   seats are never in the foreground, so force DSBCAPS_GLOBALFOCUS on every secondary buffer. */
++#include <mmsystem.h>
++#include <dsound.h>
++#include "wndproc.h"
++
++typedef HRESULT(WINAPI* DSCREATEPROC)(LPCGUID, LPDIRECTSOUND*, LPUNKNOWN);
++typedef HRESULT(STDMETHODCALLTYPE* DSCREATEBUFFERPROC)(LPDIRECTSOUND, LPCDSBUFFERDESC, LPDIRECTSOUNDBUFFER*, LPUNKNOWN);
++static DSCREATEPROC real_DirectSoundCreate;
++static DSCREATEBUFFERPROC real_CreateSoundBuffer;
++
++static HRESULT STDMETHODCALLTYPE fake_CreateSoundBuffer(LPDIRECTSOUND This, LPCDSBUFFERDESC desc, LPDIRECTSOUNDBUFFER* out, LPUNKNOWN unk)
++{
++    DSBUFFERDESC copy;
++
++    if (desc && desc->dwSize <= sizeof(copy) && !(desc->dwFlags & DSBCAPS_PRIMARYBUFFER))
++    {
++        memset(&copy, 0, sizeof(copy));
++        memcpy(&copy, desc, desc->dwSize);
++        copy.dwFlags = (copy.dwFlags & ~DSBCAPS_STICKYFOCUS) | DSBCAPS_GLOBALFOCUS;
++        desc = &copy;
++    }
++
++    return real_CreateSoundBuffer(This, desc, out, unk);
++}
++
++/* Optional: play into a specific output device (matched by a case-insensitive substring of its
++   name, from CNC_DDRAW_DSOUND_DEVICE) so streamed seats stay off the host's own speakers. */
++typedef struct { char want[128]; GUID guid; BOOL found; } DSFIND;
++
++static BOOL CALLBACK ds_enum_cb(LPGUID guid, LPCSTR desc, LPCSTR module, LPVOID ctx)
++{
++    DSFIND* f = (DSFIND*)ctx;
++    char name[256];
++
++    if (!guid || !desc)
++        return TRUE;
++
++    strncpy(name, desc, sizeof(name) - 1);
++    name[sizeof(name) - 1] = 0;
++    _strlwr(name);
++
++    if (strstr(name, f->want))
++    {
++        f->guid = *guid;
++        f->found = TRUE;
++        return FALSE;
++    }
++
++    return TRUE;
++}
++
++static HRESULT WINAPI fake_DirectSoundCreate(LPCGUID guid, LPDIRECTSOUND* ds, LPUNKNOWN unk)
++{
++    DSFIND find = { 0 };
++    HRESULT hr = E_FAIL;
++
++    if (GetEnvironmentVariableA("CNC_DDRAW_DSOUND_DEVICE", find.want, sizeof(find.want)) && find.want[0])
++    {
++        typedef HRESULT(WINAPI* DSENUMPROC)(LPDSENUMCALLBACKA, LPVOID);
++        DSENUMPROC enumerate = (DSENUMPROC)GetProcAddress(GetModuleHandleA("dsound.dll"), "DirectSoundEnumerateA");
++
++        _strlwr(find.want);
++
++        if (enumerate && SUCCEEDED(enumerate(ds_enum_cb, &find)) && find.found)
++            hr = real_DirectSoundCreate(&find.guid, ds, unk);
++    }
++
++    if (FAILED(hr))
++        hr = real_DirectSoundCreate(guid, ds, unk);
++
++    if (SUCCEEDED(hr) && ds && *ds && (*ds)->lpVtbl->CreateSoundBuffer != (void*)fake_CreateSoundBuffer)
++    {
++        DWORD old;
++        void** slot = (void**)&(*ds)->lpVtbl->CreateSoundBuffer;
++
++        if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old))
++        {
++            real_CreateSoundBuffer = (DSCREATEBUFFERPROC)*slot;
++            *slot = (void*)fake_CreateSoundBuffer;
++            VirtualProtect(slot, sizeof(void*), old, &old);
++        }
++    }
++
++    return hr;
++}
++
++static void remote_audio_init()
++{
++#ifdef _MSC_VER
++    HMODULE dsound = LoadLibraryA("dsound.dll");
++    real_DirectSoundCreate = dsound ? (DSCREATEPROC)GetProcAddress(dsound, "DirectSoundCreate") : NULL;
++
++    if (real_DirectSoundCreate)
++    {
++        DetourTransactionBegin();
++        DetourUpdateThread(GetCurrentThread());
++        DetourAttach((PVOID*)&real_DirectSoundCreate, (PVOID)fake_DirectSoundCreate);
++        DetourTransactionCommit();
++    }
++#endif
++}
++
+ GETCURSORPOSPROC real_GetCursorPos = GetCursorPos;
+ CLIPCURSORPROC real_ClipCursor = ClipCursor;
+ SHOWCURSORPROC real_ShowCursor = ShowCursor;
+@@ -705,6 +808,11 @@ void hook_init()
+         }
+ #endif
+ 
++        if (!g_hook_active && g_remote_input)
++        {
++            remote_audio_init();
++        }
++
+         if (!g_hook_active)
+         {
+             hook_patch_iat(GetModuleHandle("AcGenral"), FALSE, "user32.dll", "SetWindowsHookExA", (PROC)fake_SetWindowsHookExA);
+diff --git a/src/mouse.c b/src/mouse.c
+index 46aca13..598ec26 100644
+--- a/src/mouse.c
++++ b/src/mouse.c
+@@ -1,4 +1,5 @@
+ #include <windows.h>
++#include "wndproc.h"
+ #include "debug.h"
+ #include "winapi_hooks.h"
+ #include "dd.h"
+@@ -13,6 +14,9 @@ HOOKPROC g_mouse_proc;
+ 
+ void mouse_lock()
+ {
++    if (g_remote_input)
++        return;
++
+     if (g_config.devmode || g_ddraw.bnet_active || !g_ddraw.hwnd)
+         return;
+ 
+diff --git a/src/winapi_hooks.c b/src/winapi_hooks.c
+index 33655c1..0b33925 100644
+--- a/src/winapi_hooks.c
++++ b/src/winapi_hooks.c
+@@ -30,6 +30,17 @@ BOOL WINAPI fake_GetCursorPos(LPPOINT lpPoint)
+     if (!g_ddraw.ref || !g_ddraw.hwnd || !g_ddraw.width)
+         return real_GetCursorPos(lpPoint);
+ 
++    if (g_remote_input)
++    {
++        if (lpPoint)
++        {
++            lpPoint->x = InterlockedExchangeAdd((LONG*)&g_ddraw.cursor.x, 0);
++            lpPoint->y = InterlockedExchangeAdd((LONG*)&g_ddraw.cursor.y, 0);
++        }
++
++        return TRUE;
++    }
++
+     POINT pt, realpt;
+ 
+     if (!real_GetCursorPos(&pt))
+@@ -945,6 +956,9 @@ HDC WINAPI fake_BeginPaint(HWND hWnd, LPPAINTSTRUCT lpPaint)
+ 
+ SHORT WINAPI fake_GetKeyState(int nVirtKey)
+ {
++    if (g_remote_input)
++        return g_remote_keys[nVirtKey & 0xFF] ? (SHORT)0x8000 : 0;
++
+     if (g_config.windowed && g_ddraw.ref && g_ddraw.hwnd && !util_in_foreground())
+     {
+         return 0;
+@@ -955,6 +969,9 @@ SHORT WINAPI fake_GetKeyState(int nVirtKey)
+ 
+ SHORT WINAPI fake_GetAsyncKeyState(int vKey)
+ {
++    if (g_remote_input)
++        return g_remote_keys[vKey & 0xFF] ? (SHORT)0x8000 : 0;
++
+     if (g_config.windowed && g_ddraw.ref && g_ddraw.hwnd && !util_in_foreground())
+     {
+         return 0;
+diff --git a/src/wndproc.c b/src/wndproc.c
+index 3555058..9b82f5f 100644
+--- a/src/wndproc.c
++++ b/src/wndproc.c
+@@ -16,8 +16,136 @@
+ #include "versionhelpers.h"
+ 
+ 
++BOOL g_remote_input = FALSE;
++BYTE g_remote_keys[256] = { 0 };
++
++static void remote_track(UINT uMsg, WPARAM wParam)
++{
++    switch (uMsg)
++    {
++    case WM_KEYDOWN: case WM_SYSKEYDOWN: g_remote_keys[wParam & 0xFF] = 1; break;
++    case WM_KEYUP: case WM_SYSKEYUP: g_remote_keys[wParam & 0xFF] = 0; break;
++    case WM_LBUTTONDOWN: g_remote_keys[VK_LBUTTON] = 1; break;
++    case WM_LBUTTONUP: g_remote_keys[VK_LBUTTON] = 0; break;
++    case WM_RBUTTONDOWN: g_remote_keys[VK_RBUTTON] = 1; break;
++    case WM_RBUTTONUP: g_remote_keys[VK_RBUTTON] = 0; break;
++    case WM_MBUTTONDOWN: g_remote_keys[VK_MBUTTON] = 1; break;
++    case WM_MBUTTONUP: g_remote_keys[VK_MBUTTON] = 0; break;
++    }
++}
++
++/* ra2web: client-side cursor for Yuri's Revenge 1.001 (gamemd). The game draws its own cursor into
++   the picture; with CNC_DDRAW_REMOTE_CURSOR set we hide it (WWMouseClass::HideCursor), write the
++   cursor art (768-byte palette, 86 x 28-byte cursor table, then the SHP as loaded by the game) to
++   ra2web-cursor.bin in the game folder once, and publish the current frame as the window property
++   "ra2web.cur" (frame + 1) for the host agent to read.
++   Addresses are from the public YRpp headers. Runs on the game's main thread only. */
++#define REMOTE_CURSOR_TIMER 0x52A52A
++
++static DWORD shp_size(const BYTE* p)
++{
++    WORD frames = *(const WORD*)(p + 6);
++    DWORD end = 8 + 24 * (DWORD)frames;
++    for (WORD i = 0; i < frames; i++)
++    {
++        const BYTE* fh = p + 8 + 24 * i;
++        WORD cx = *(const WORD*)(fh + 4), cy = *(const WORD*)(fh + 6);
++        DWORD flags = *(const DWORD*)(fh + 8), off = *(const DWORD*)(fh + 20), sz = 0;
++        if (!off || !cx || !cy) continue;
++        if (flags & 2) { for (WORD y = 0; y < cy; y++) { WORD l = *(const WORD*)(p + off + sz); if (!l) break; sz += l; } }
++        else sz = (DWORD)cx * cy;
++        if (off + sz > end) end = off + sz;
++    }
++    return end;
++}
++
++static void remote_cursor_tick(HWND hWnd)
++{
++    static int enabled = -1;
++    static BOOL hidden = FALSE;
++    static void* dumped = NULL;
++    static DWORD last_frame = 0xFFFFFFFF;
++
++    if (enabled < 0)
++    {
++        enabled = GetEnvironmentVariable("CNC_DDRAW_REMOTE_CURSOR", NULL, 0) != 0;
++        if (enabled)
++        {
++            /* Everything below uses fixed addresses of Yuri's Revenge 1.001 (gamemd.exe / gamemd-spawn.exe).
++               Make sure this really is that build - same fingerprint make-seats.ps1 checks: the
++               "push offset mutexName" at 0x6BBE56, or the jump the seat copy has there instead.
++               Any other exe keeps its own cursor and nothing here is touched. */
++            static const BYTE stock[5] = { 0x68, 0x14, 0x0F, 0x84, 0x00 }, seat[5] = { 0xE9, 0x88, 0x00, 0x00, 0x00 };
++            const BYTE* at = (const BYTE*)0x6BBE56;
++            if (IsBadReadPtr(at, 5) || (memcmp(at, stock, 5) && memcmp(at, seat, 5)) || IsBadReadPtr((void*)0x887640, 4) ||
++                IsBadReadPtr((void*)0x82D028, 86 * 28))
++            {
++                enabled = 0;
++                OutputDebugStringA("ra2web: unknown game build, remote cursor left off\n");
++            }
++        }
++        if (enabled) SetTimer(hWnd, REMOTE_CURSOR_TIMER, 8, NULL);
++    }
++    if (!enabled) return;
++
++    DWORD* m = *(DWORD**)0x887640; /* WWMouseClass::Instance */
++    if (!m || IsBadReadPtr(m, 0x40)) return;
++    void* img = (void*)m[1];
++    if (!img || IsBadReadPtr(img, 8)) return;
++
++    if (img != dumped)
++    {
++        dumped = img;
++        const BYTE* shp = ((const BYTE * (__fastcall*)(void*, void*))0x69E580)(img, NULL);            /* SHPStruct::GetData */
++        const BYTE* pal = ((const BYTE * (__fastcall*)(const char*, int))0x5B40B0)("MOUSEPAL.PAL", 0); /* FileSystem::LoadFile */
++        if (shp && !IsBadReadPtr(shp, 8) && *(const WORD*)shp == 0)
++        {
++            BYTE zero[768] = { 0 };
++            DWORD n = shp_size(shp), wr = 0;
++            HANDLE f = CreateFileA("ra2web-cursor.tmp", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++            if (f != INVALID_HANDLE_VALUE)
++            {
++                WriteFile(f, pal && !IsBadReadPtr(pal, 768) ? pal : zero, 768, &wr, NULL);
++                WriteFile(f, (const void*)0x82D028, 86 * 28, &wr, NULL); /* MouseCursor table: frames + hotspots */
++                if (!IsBadReadPtr(shp, n)) WriteFile(f, shp, n, &wr, NULL);
++                CloseHandle(f);
++                MoveFileExA("ra2web-cursor.tmp", "ra2web-cursor.bin", MOVEFILE_REPLACE_EXISTING);
++            }
++        }
++    }
++
++    /* The game resets the hide count at times (e.g. when a match starts), so hide again whenever it
++       is back at "visible". If hiding has no effect on the count, give up instead of repeating. */
++    if (!hidden && m[3] == 0)
++    {
++        void** vt = *(void***)m;
++        ((void(__fastcall*)(void*, void*))vt[3])(m, NULL); /* WWMouseClass::HideCursor */
++        if (m[3] == 0) hidden = TRUE;
++    }
++
++    DWORD frame = m[2] + 1;
++    if (frame != last_frame) { last_frame = frame; SetPropA(hWnd, "ra2web.cur", (HANDLE)(ULONG_PTR)frame); }
++}
++
+ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+ {
++    if (g_remote_input)
++    {
++        remote_cursor_tick(hWnd);
++        if (uMsg == WM_TIMER && wParam == REMOTE_CURSOR_TIMER) return 0;
++
++        if (uMsg == WM_REMOTE_INPUT)
++        {
++            uMsg = HIWORD(wParam);
++            wParam = LOWORD(wParam);
++            remote_track(uMsg, wParam);
++        }
++        else if ((uMsg >= WM_MOUSEFIRST && uMsg <= WM_MOUSELAST) || (uMsg >= WM_KEYFIRST && uMsg <= WM_KEYLAST))
++        {
++            return 0;
++        }
++    }
++
+ #ifdef _DEBUG
+     if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
+         uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
+@@ -883,7 +1011,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+     case WM_RBUTTONUP:
+     case WM_MBUTTONUP:
+     {
+-        if (!g_config.devmode && !g_mouse_locked)
++        if (!g_config.devmode && !g_mouse_locked && !g_remote_input)
+         {
+             int x = GET_X_LPARAM(lParam);
+             int y = GET_Y_LPARAM(lParam);
+@@ -927,7 +1055,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+     case WM_MBUTTONDOWN:
+     case WM_MOUSEMOVE:
+     {
+-        if (!g_config.devmode && !g_mouse_locked)
++        if (!g_config.devmode && !g_mouse_locked && !g_remote_input)
+         {
+             return 0;
+         }
+@@ -981,7 +1109,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+         case WM_RBUTTONDOWN:
+         case WM_XBUTTONDOWN:
+         {
+-            if (!g_config.devmode && !g_mouse_locked)
++            if (!g_config.devmode && !g_mouse_locked && !g_remote_input)
+             {
+                 int x = GET_X_LPARAM(lParam);
+                 int y = GET_Y_LPARAM(lParam);

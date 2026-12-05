@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>ra2web</title>
+<style>
+  :root { color-scheme: dark; --bg: #090b0e; --panel: #12161b; --panel2: #1a2027; --line: #2a333d; --text: #d7dee6; --dim: #8593a1; --accent: #4f9dff; --good: #3fbf74; --warn: #f0a23b; --bad: #ef5d5d; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; -webkit-user-select: none; user-select: none; }
+  button, input { font: inherit; color: inherit; }
+  svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+  /* ---- join ---- */
+  #join { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(1200px 600px at 50% 0%, #17202b, var(--bg)); }
+  #join form { width: min(360px, 92vw); padding: 28px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; display: grid; gap: 16px; box-shadow: 0 20px 60px #0008; }
+  #join h1 { margin: 0; font-size: 22px; letter-spacing: .3px; } #join p { margin: -10px 0 0; color: var(--dim); font-size: 13px; }
+  #join label { display: grid; gap: 6px; font-size: 12px; color: var(--dim); text-transform: uppercase; letter-spacing: .6px; }
+  #join input { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 16px; outline: none; user-select: text; -webkit-user-select: text; }
+  #join input:focus { border-color: var(--accent); }
+  #code { letter-spacing: 12px; text-align: center; font-size: 24px !important; font-variant-numeric: tabular-nums; }
+  #join button { background: var(--accent); color: #04121f; border: 0; border-radius: 8px; padding: 11px; font-weight: 600; cursor: pointer; }
+  #join button:disabled { opacity: .6; }
+  #err { color: var(--bad); min-height: 1.4em; font-size: 13px; margin: -6px 0; }
+
+  /* ---- app ---- */
+  #app { display: none; height: 100%; grid-template-columns: 56px 1fr; }
+  #rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 0; background: var(--panel); border-right: 1px solid var(--line); z-index: 6; overflow-y: auto; scrollbar-width: none; }
+  .rb { position: relative; width: 40px; height: 40px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 10px; background: transparent; cursor: pointer; color: var(--dim); }
+  .rb:hover { background: var(--panel2); color: var(--text); }
+  .rb.on { background: #173a5e; color: #cfe5ff; border-color: #2c5f93; }
+  .rb.live { background: #17402a; color: #c9f3da; border-color: #2c7a4d; }
+  .rb.off { color: var(--bad); }
+  .rb:disabled { opacity: .35; cursor: default; }
+  .rb[data-tip]:hover::after { content: attr(data-tip); position: fixed; left: 62px; transform: translateY(0); background: #000d; border: 1px solid var(--line); padding: 4px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap; color: var(--text); pointer-events: none; z-index: 20; }
+  .seat { font-weight: 700; font-size: 15px; }
+  .seat i { position: absolute; right: 4px; top: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+  .seat.free i { background: var(--good); } .seat.taken i { background: var(--warn); } .seat.mine i { background: var(--accent); }
+  .sep { width: 28px; height: 1px; background: var(--line); margin: 4px 0; flex: none; }
+  .spacer { flex: 1; }
+  #clock { font-size: 10px; color: #4d5863; white-space: nowrap; letter-spacing: .2px; min-height: 14px; }
+
+  #stage { position: relative; min-width: 0; min-height: 0; background: #000; display: grid; place-items: center; overflow: hidden; }
+  #game { touch-action: none; outline: none; display: block; flex: none; }
+  #stage.fixed { overflow: auto; place-items: safe center; } #stage.fixed #game { image-rendering: pixelated; }
+  #people.off { display: none; }
+  #game.ctl.spr { cursor: none; }
+  #cur { position: fixed; left: 0; top: 0; pointer-events: none; image-rendering: pixelated; display: none; z-index: 3; will-change: transform; }
+  #game.ctl { cursor: default; } /* only until the game's cursor art has loaded */
+  #banner { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; padding: 7px 14px; border-radius: 999px; background: #000b; border: 1px solid var(--line); backdrop-filter: blur(6px); font-size: 13px; pointer-events: none; transition: opacity .25s; white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis; }
+  #banner.hide { opacity: 0; }
+  #banner b { color: var(--accent); font-weight: 600; }
+  #center { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); padding: 24px; pointer-events: none; }
+  #center button { pointer-events: auto; margin-top: 12px; background: var(--accent); color: #04121f; border: 0; border-radius: 8px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
+  #take { position: absolute; top: 54px; left: 50%; transform: translateX(-50%); display: none; gap: 8px; align-items: center; padding: 10px 18px; border: 0; border-radius: 999px; background: var(--accent); color: #04121f; font-weight: 600; cursor: pointer; box-shadow: 0 6px 24px #000a; white-space: nowrap; z-index: 4; }
+  #take:disabled { background: var(--panel2); color: var(--dim); cursor: default; }
+  #ask { position: absolute; top: 54px; left: 50%; transform: translateX(-50%); display: none; gap: 12px; padding: 16px 18px; width: min(340px, 90%); background: var(--panel); border: 1px solid var(--accent); border-radius: 12px; box-shadow: 0 12px 40px #000c; z-index: 8; text-align: center; }
+  #ask.open { display: grid; }
+  #ask div { display: flex; gap: 8px; } #ask button { flex: 1; padding: 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); cursor: pointer; font-weight: 600; }
+  #ask button.yes { background: var(--accent); color: #04121f; border-color: transparent; }
+  #stats { position: absolute; left: 10px; bottom: 8px; font: 11px/1.3 ui-monospace, Consolas, monospace; color: #9fb0c0; background: #0009; padding: 3px 7px; border-radius: 5px; pointer-events: none; }
+  #toasts { position: absolute; right: 12px; bottom: 12px; display: grid; gap: 6px; justify-items: end; pointer-events: none; }
+  .toast { background: #000c; border: 1px solid var(--line); border-left: 3px solid var(--accent); padding: 7px 12px; border-radius: 6px; font-size: 13px; animation: fade 4.5s forwards; }
+  @keyframes fade { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
+
+  /* players: small tiles floating on the game picture, bottom edge next to the sidebar, sized like
+     the game's construction boxes (60x48 game pixels, --k = picture scale) */
+  #people { position: absolute; display: flex; flex-direction: row-reverse; align-items: flex-end; gap: calc(3px * var(--k, 1)); z-index: 2; pointer-events: none; }
+  #tiles { display: flex; flex-direction: row-reverse; gap: calc(3px * var(--k, 1)); transition: opacity .12s; }
+  #people.near #tiles { opacity: .1; }
+  #people.hidden #tiles { display: none; }
+  #pplToggle { pointer-events: auto; width: calc(16px * var(--k, 1)); min-width: 14px; height: calc(48px * var(--k, 1)); padding: 0; display: grid; place-items: center; background: #05070a; color: #9db4cc; border: 1px solid #56606c; border-radius: 3px; box-shadow: inset 0 0 0 1px #000, 0 1px 4px #000a; cursor: pointer; font-size: 10px; }
+  #pplToggle:hover { color: #fff; border-color: #8fa3b8; }
+  .tile { position: relative; width: calc(60px * var(--k, 1)); height: calc(48px * var(--k, 1)); background: #05070a; border: 1px solid #56606c; border-radius: 3px; box-shadow: inset 0 0 0 1px #000, 0 1px 4px #000a; overflow: hidden; display: grid; place-items: center; flex: none; }
+  .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .tile .av { font-weight: 700; font-size: calc(18px * var(--k, 1)); color: #7f93a8; margin-top: -18%; }
+  .tile .nm { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 2px 1px; font-size: max(8px, calc(9px * var(--k, 1))); line-height: 1.25; text-align: center; background: #000b; color: #d7e3ee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .mm { position: absolute; left: 2px; top: 2px; } .tile .mm svg { width: calc(10px * var(--k, 1)); height: calc(10px * var(--k, 1)); color: var(--bad); display: block; }
+  .tile em { position: absolute; right: 2px; top: 1px; font-style: normal; font-weight: 700; font-size: max(8px, calc(9px * var(--k, 1))); color: #ffd84a; text-shadow: 0 0 2px #000; }
+  .tile.speaking { border-color: var(--good); box-shadow: 0 0 0 1px var(--good); }
+
+  #pop { position: fixed; left: 64px; bottom: 10px; width: 250px; padding: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 40px #000a; display: none; gap: 12px; z-index: 30; }
+  #pop.open { display: grid; }
+  #pop label { display: grid; gap: 6px; font-size: 12px; color: var(--dim); }
+  #pop .row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--text); }
+  #pop input[type=range] { width: 100%; accent-color: var(--accent); }
+  #pop select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+  #pop button { background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; cursor: pointer; }
+  #pop small { color: var(--dim); }
+
+  /* fullscreen: the rail slides away behind a handle so the game gets the whole screen */
+  #handle { display: none; }
+  #app:fullscreen { grid-template-columns: 0 1fr; }
+  #app:fullscreen #rail { position: fixed; left: 0; top: 0; bottom: 0; width: 56px; transform: translateX(-100%); transition: transform .16s; box-shadow: 6px 0 24px #000a; }
+  #app:fullscreen #rail.open { transform: none; }
+  #app:fullscreen #handle { display: block; position: fixed; left: 0; top: 50%; transform: translateY(-50%); width: 12px; height: 84px; background: #5b6b7c99; border-radius: 0 8px 8px 0; z-index: 5; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="join"><form id="joinForm">
+  <h1>ra2web</h1>
+  <p>Enter the 4-digit code from your host.</p>
+  <label>Your name <input id="name" maxlength="24" required autocomplete="nickname"></label>
+  <label>Session code <input id="code" maxlength="4" required inputmode="numeric" pattern="\d{4}" autocomplete="off" placeholder="····"></label>
+  <div id="err"></div>
+  <button id="joinBtn" type="submit">Join session</button>
+</form></div>
+
+<div id="app">
+  <div id="handle"></div>
+  <nav id="rail">
+    <div id="seats" style="display:contents"></div>
+    <div class="sep"></div>
+    <button class="rb" id="ctl" data-tip="Take control of this seat"></button>
+    <button class="rb" id="rmb" data-tip="Next tap is a right-click" style="display:none"></button>
+    <div class="sep"></div>
+    <button class="rb" id="snd" data-tip="Mute game sound"></button>
+    <button class="rb" id="mic" data-tip="Microphone"></button>
+    <button class="rb" id="cam" data-tip="Camera"></button>
+    <button class="rb" id="ppl" data-tip="Show or hide players"></button>
+    <button class="rb" id="inv" data-tip="Copy invite link" style="display:none"></button>
+    <div class="spacer"></div>
+    <div id="clock" title="Time since this game started"></div>
+    <button class="rb" id="fs" data-tip="Fullscreen (all game shortcuts work; hold Esc to leave)"></button>
+    <button class="rb" id="cfg" data-tip="Settings"></button>
+  </nav>
+  <main id="stage">
+    <canvas id="game" tabindex="0" width="1280" height="720"></canvas>
+    <canvas id="cur"></canvas>
+    <div id="center"><div id="centerMsg">Connecting…</div></div>
+    <div id="banner" class="hide"></div>
+    <button id="take"></button>
+    <div id="ask"><span id="askText"></span><div><button class="yes" id="askYes">Give control</button><button id="askNo">Keep playing</button></div></div>
+    <div id="stats"></div>
+    <div id="toasts"></div>
+    <aside id="people"><button id="pplToggle"></button><div id="tiles"></div></aside>
+  </main>
+  <div id="pop">
+    <label>Game volume <input id="vol" type="range" min="0" max="100"></label>
+    <label><span class="row"><span>Video quality</span><b id="qv"></b></span><input id="q" type="range" min="0" max="6" step="1">
+      <small>Higher is sharper. If the picture stutters or lags, lower it until it runs at 60 fps.</small></label>
+    <div class="row"><span>Picture size</span><select id="scale"><option value="auto">Fit to window</option><option value="1">Original (1×)</option><option value="2">Double (2×)</option></select></div>
+    <div class="row"><span>Show players on the picture</span><input id="showPpl" type="checkbox"></div>
+    <div class="row"><span>Show stream stats</span><input id="showStats" type="checkbox"></div>
+    <div class="row"><small id="who"></small></div>
+    <button id="leave">Leave and forget this session</button>
+  </div>
+</div>
+
+<script src="/livekit-client.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const IC = {
+  ctl: 'M6 12h4M8 10v4M15 11h.01M18 13h.01M6 6h12a4 4 0 0 1 4 4v4a4 4 0 0 1-7 2.6h-6A4 4 0 0 1 2 14v-4a4 4 0 0 1 4-4z',
+  snd: 'M4 9v6h4l5 4V5L8 9H4zM16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12', sndOff: 'M4 9v6h4l5 4V5L8 9H4zM17 9.5l5 5M22 9.5l-5 5',
+  mic: 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3', micOff: 'M9 9v3a3 3 0 0 0 5 2.2M15 10V6a3 3 0 0 0-5.7-1.3M5 11a7 7 0 0 0 11 5.7M19 11a7 7 0 0 1-.6 2.8M12 18v3M3 3l18 18',
+  cam: 'M3 7h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3zM16 10.5l5-3v9l-5-3',
+  ppl: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2 20a7 7 0 0 1 14 0M16.5 4.3a3.5 3.5 0 0 1 0 6.4M18.5 14.5A6 6 0 0 1 22 20',
+  fs: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', cfg: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
+  inv: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+  rmb: 'M12 3a6 6 0 0 0-6 6v6a6 6 0 0 0 12 0V9a6 6 0 0 0-6-6zM12 3v7h6',
+};
+const icon = (name) => `<svg viewBox="0 0 24 24"><path d="${IC[name]}"/></svg>`;
+for (const id of ['ctl', 'snd', 'mic', 'cam', 'ppl', 'inv', 'fs', 'cfg', 'rmb']) $(id).innerHTML = icon(id);
+
+// ---- remembered per browser: name, code, player id, preferences ----
+const store = { get: (k) => localStorage.getItem('ra2web.' + k) || '', set: (k, v) => localStorage.setItem('ra2web.' + k, v) };
+if (!/^[a-z0-9]{8,32}$/.test(store.get('clientId'))) store.set('clientId', Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => (b % 36).toString(36)).join(''));
+const urlCode = new URLSearchParams(location.search).get('code') || '';
+$('code').value = urlCode || store.get('code'); $('name').value = store.get('name');
+
+const game = $('game'), ctx = game.getContext('2d', { alpha: false, desynchronized: true });
+let GW = 1280, GH = 720; // game picture size in game pixels (the canvas itself is 2x that in Double mode)
+let me = null, auth = null, ws = null, wsBackoff = 500, state = { seats: [], people: [], invite: '' }, watching = store.get('seat') || null, wanted = store.get('seat') || null;
+let decoder = null, gotKey = false, latest = null, room = null, rmbNext = false;
+const stat = { frames: 0, bytes: 0, rtt: 0, pings: new Map(), id: 0 };
+
+function toast(text) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = text; $('toasts').appendChild(t); setTimeout(() => t.remove(), 4600); }
+function center(text, btn) { $('centerMsg').textContent = text; $('center').querySelector('button')?.remove(); if (btn) { const b = document.createElement('button'); b.textContent = btn.label; b.onclick = btn.fn; $('center').firstElementChild.appendChild(b); } }
+let bannerTimer = 0;
+function banner(html, sticky) { const b = $('banner'); b.innerHTML = html; b.classList.remove('hide'); clearTimeout(bannerTimer); if (!sticky) bannerTimer = setTimeout(() => b.classList.add('hide'), 3500); }
+
+// ---- join ----
+async function join(auto) {
+  $('err').textContent = auto ? 'Rejoining…' : ''; $('joinBtn').disabled = true;
+  try {
+    const r = await fetch('/api/join', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: $('name').value, code: $('code').value, clientId: store.get('clientId'), sig: store.get('sig') }) });
+    const j = await r.json();
+    if (!r.ok) throw Object.assign(new Error(j.error || 'Join failed'), { status: r.status });
+    if (j.code) $('code').value = j.code;
+    store.set('name', $('name').value); store.set('code', $('code').value); store.set('sig', j.sig);
+    auth = j; me = j.pub;
+    $('join').style.display = 'none'; $('app').style.display = 'grid'; $('who').textContent = `${j.name} · session ${$('code').value}`;
+    audioInit(); connectWs(); connectVoice();
+  } catch (e) {
+    // Only a refused code ends the saved session. A host that is restarting or unreachable is retried,
+    // so the browser gets back in on its own.
+    if (auto && e.status !== 403) { $('err').textContent = 'Host is not reachable. Retrying…'; setTimeout(() => { if (!auth) join(true); }, 2500); }
+    else { $('err').textContent = auto ? 'Saved session has ended. Enter the new code.' : e.message; if (auto) { store.set('code', ''); store.set('sig', ''); } }
+  }
+  $('joinBtn').disabled = false;
+}
+$('joinForm').onsubmit = (ev) => { ev.preventDefault(); join(false); };
+if (store.get('name') && store.get('code') && (!urlCode || urlCode === store.get('code'))) join(true);
+
+// ---- game link: video in, input + seat control out ----
+function connectWs() {
+  const u = new URL('/ws', location.href); u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  u.searchParams.set('id', auth.identity); u.searchParams.set('sig', auth.sig); u.searchParams.set('name', auth.name);
+  ws = new WebSocket(u); ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { wsBackoff = 500; if (!watching && wanted) watching = wanted; sendWatch(); };
+  ws.onmessage = (ev) => (typeof ev.data === 'string' ? onControl(JSON.parse(ev.data)) : new Uint8Array(ev.data, 0, 1)[0] === 2 ? onAudio(ev.data) : onVideo(ev.data));
+  ws.onclose = (ev) => {
+    if (ev.code === 4001) { store.set('code', ''); store.set('sig', ''); location.reload(); return; }
+    center('Connection to the host was lost. Reconnecting…'); gotKey = false;
+    setTimeout(connectWs, wsBackoff); wsBackoff = Math.min(wsBackoff * 2, 5000);
+  };
+}
+const QUALITIES = [1000, 2000, 3000, 5000, 8000, 12000, 20000]; // kbit/s, same list as the host
+const quality = () => (QUALITIES.includes(+store.get('q')) ? +store.get('q') : 5000);
+const sendWatch = () => { if (watching) send({ t: 'watch', seat: watching, q: quality() }); };
+const send = (o) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+
+function onControl(m) {
+  if (m.t === 'pong') { const t0 = stat.pings.get(m.id); if (t0) { stat.rtt = performance.now() - t0; stat.pings.delete(m.id); } return; }
+  if (m.t === 'cur') { if (m.seat === watching) { cur.f = m.f; cur.rx = m.x; cur.ry = m.y; placeCursor(); } return; }
+  if (m.t === 'ask') return showAsk(m);
+  if (m.t === 'answered') {
+    asked = null;
+    toast(m.given ? `${m.name} gave you seat ${m.seat}.` : m.why === 'busy' ? `Someone else is already asking for seat ${m.seat}. Try again in a moment.`
+      : m.why === 'wait' ? `${m.name} just said no. You can ask again in half a minute.` : `${m.name} kept seat ${m.seat}.`);
+    return render();
+  }
+  if (m.t !== 'state') return;
+  const before = mySeat(), old = state.people, first = !state.t;
+  state = m; stateAt = performance.now();
+  if (!first) { // joins and leaves are announced to everyone, with or without voice chat
+    for (const p of m.people) if (p.id !== me && !old.some((o) => o.id === p.id)) toast(`${p.name} joined`);
+    for (const o of old) if (o.id !== me && !m.people.some((p) => p.id === o.id)) toast(`${o.name} left`);
+  }
+  $('inv').style.display = m.invite ? '' : 'none';
+  if (watching && !cur.art) loadCursors(watching); // also retried here until the game has written its cursor art
+  // `wanted` is the seat this browser chose. If its game goes away for a while (window minimised, game
+  // relaunched, host restarted) we show something else meanwhile and return to it when it is back.
+  const has = (n) => state.seats.some((s) => s.seat === n);
+  if (!state.seats.length) { watching = null; center('The host has not started a game yet.'); }
+  else if (wanted && has(wanted) && watching !== wanted) watch(wanted);
+  else if (!has(watching)) watch(state.seats[0].seat, true);
+  if (before && !mySeat()) toast('You no longer control a seat.');
+  render();
+}
+const mySeat = () => state.seats.find((s) => s.controller === me)?.seat ?? null;
+const controlling = () => watching !== null && mySeat() === watching;
+function watch(seat, temporary) {
+  if (watching !== seat || !gotKey) { gotKey = false; center(`Loading seat ${seat}…`); }
+  watching = seat; if (!temporary || !wanted) { wanted = seat; store.set('seat', seat); } sendWatch(); nextT = 0; loadCursors(seat); render();
+}
+
+// ---- video: H.264 access units -> WebCodecs (hardware) -> canvas on the next animation frame ----
+function codecFromSps(au) {
+  for (let i = 0; i + 6 < au.length; i++) if (au[i] === 0 && au[i + 1] === 0 && au[i + 2] === 1 && (au[i + 3] & 0x1f) === 7)
+    return 'avc1.' + [au[i + 4], au[i + 5], au[i + 6]].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return 'avc1.64001f';
+}
+function newDecoder(codec) {
+  try { decoder?.close(); } catch {}
+  decoder = new VideoDecoder({
+    output: (f) => { latest?.close(); latest = f; stat.frames++; },
+    error: (e) => { console.warn('decoder', e); gotKey = false; },
+  });
+  decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' });
+}
+function onVideo(buf) {
+  const dv = new DataView(buf), key = dv.getUint8(0) === 1, ts = dv.getFloat64(1, true), au = new Uint8Array(buf, 9);
+  stat.bytes += au.length;
+  if (!gotKey) { if (!key) return; newDecoder(codecFromSps(au)); gotKey = true; }
+  if (decoder.state !== 'configured') { gotKey = false; return; }
+  if (decoder.decodeQueueSize > 150 && !key) { gotKey = false; return; } // far behind (more than a GOP): jump to the next keyframe
+  decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts * 1000, data: au }));
+}
+function paint() {
+  if (latest) {
+    if (GW !== latest.displayWidth || GH !== latest.displayHeight) { GW = latest.displayWidth; GH = latest.displayHeight; applyScale(); }
+    ctx.imageSmoothingEnabled = false; ctx.drawImage(latest, 0, 0, game.width, game.height); /* 2x: enlarged here, nearest neighbour */ latest.close(); latest = null;
+    if ($('centerMsg').textContent) center('');
+  }
+  requestAnimationFrame(paint);
+}
+requestAnimationFrame(paint);
+
+// ---- cursor: the game's own cursor is hidden in the video. The host sends which cursor frame is
+// showing; we draw that frame from the game's cursor art right at the local pointer (no stream delay).
+// Spectators see it where the player is pointing. ----
+const curEl = $('cur'), curCtx = curEl.getContext('2d');
+const cur = { f: 0, rx: 0, ry: 0, lx: 0, ly: 0, inside: false, art: null, seat: null, drawn: -1 };
+async function loadCursors(seat) {
+  if (!seat || !auth || (cur.seat === seat && (cur.art || cur.loading))) return;
+  cur.seat = seat; cur.art = null; cur.drawn = -1; cur.loading = true;
+  try {
+    const r = await fetch(`/cursor/${seat}?id=${auth.identity}&sig=${auth.sig}`); if (!r.ok) throw 0;
+    const b = new Uint8Array(await r.arrayBuffer()), dv = new DataView(b.buffer), T = 768, S = T + 86 * 28;
+    const W = dv.getUint16(S + 2, true), H = dv.getUint16(S + 4, true), n = dv.getUint16(S + 6, true), hot = new Map();
+    const hs = (v, size) => (v === 0 ? 0 : v === 12345 ? size >> 1 : size - 1);
+    for (let i = 0; i < 86; i++) { // cursor table: first frame, count, interval, minimap frame, minimap count, hotspot x, y
+      const g = (k) => dv.getInt32(T + i * 28 + k * 4, true), h = [hs(g(5), W), hs(g(6), H)];
+      for (let k = 0; k < Math.max(1, g(1)); k++) hot.set(g(0) + k, h);
+      for (let k = 0; k < g(4); k++) if (g(3) >= 0) hot.set(g(3) + k, h);
+    }
+    if (cur.seat === seat) { cur.art = { b, dv, S, W, H, n, hot }; curEl.width = W; curEl.height = H; placeCursor(); }
+  } catch { /* older game build without the cursor patch: its cursor is still in the video */ }
+  if (cur.seat === seat) cur.loading = false;
+  render();
+}
+function drawCursorFrame(f) {
+  const { b, dv, S, W, H, n } = cur.art; cur.drawn = f; curCtx.clearRect(0, 0, W, H);
+  if (f < 0 || f >= n) return;
+  const fh = S + 8 + 24 * f, x0 = dv.getInt16(fh, true), y0 = dv.getInt16(fh + 2, true), cx = dv.getInt16(fh + 4, true), cy = dv.getInt16(fh + 6, true);
+  const rle = dv.getUint32(fh + 8, true) & 2; let p = S + dv.getUint32(fh + 20, true);
+  if (!cx || !cy || p === S) return;
+  const img = curCtx.createImageData(cx, cy), px = img.data;
+  const put = (i, c) => { if (c) { px[i * 4] = b[c * 3] << 2; px[i * 4 + 1] = b[c * 3 + 1] << 2; px[i * 4 + 2] = b[c * 3 + 2] << 2; px[i * 4 + 3] = 255; } };
+  for (let y = 0; y < cy; y++) {
+    if (!rle) { for (let x = 0; x < cx; x++) put(y * cx + x, b[p++]); continue; }
+    const end = p + dv.getUint16(p, true); p += 2; // each line: length, then bytes; 0 is followed by a run of transparent pixels
+    for (let x = 0; p < end && x < cx;) { const c = b[p++]; if (c === 0) x += b[p++]; else put(y * cx + x++, c); }
+    p = end;
+  }
+  curCtx.putImageData(img, x0, y0);
+}
+const hasCursorArt = () => !!cur.art; // render() has its own local named cur
+function placeCursor() {
+  const mine = controlling(), ok = !!cur.art && gotKey && (mine ? cur.inside : !!state.seats.find((s) => s.seat === watching)?.controller);
+  curEl.style.display = ok ? 'block' : 'none'; if (!ok) return;
+  if (cur.drawn !== cur.f) drawCursorFrame(cur.f);
+  const r = game.getBoundingClientRect(), k = r.width / GW, h = cur.art.hot.get(cur.f) || [cur.art.W >> 1, cur.art.H >> 1];
+  // fixed to the window, so a cursor hanging over the picture's edge never makes the game area scrollable
+  const x = mine ? cur.lx : r.left + cur.rx * k, y = mine ? cur.ly : r.top + cur.ry * k;
+  curEl.style.width = cur.art.W * k + 'px'; curEl.style.height = cur.art.H * k + 'px';
+  curEl.style.transform = `translate(${x - h[0] * k}px, ${y - h[1] * k}px)`;
+}
+for (const ev of ['pointermove', 'pointerdown', 'pointerup']) game.addEventListener(ev, (e) => { cur.lx = e.clientX; cur.ly = e.clientY; cur.inside = true; placeCursor(); });
+for (const ev of ['pointerleave', 'pointercancel']) game.addEventListener(ev, () => { cur.inside = false; placeCursor(); });
+addEventListener('resize', placeCursor);
+
+// ---- players strip: pinned to the game picture, bottom edge, just left of the game's sidebar ----
+const SIDEBAR_W = 168, BOTTOM_BAR_H = 34; // game pixels
+function placePeople() {
+  const r = game.getBoundingClientRect(), sr = $('stage').getBoundingClientRect(), k = r.width / GW || 1, el = $('people');
+  el.style.setProperty('--k', k.toFixed(3));
+  const st = $('stage'), sx = st.scrollLeft, sy = st.scrollTop;
+  el.style.right = `${sr.left + st.clientWidth - r.right + (SIDEBAR_W + 4) * k - sx}px`; el.style.bottom = `${sr.top + st.clientHeight - r.bottom + BOTTOM_BAR_H * k - sy}px`; // client size: excludes scrollbars
+}
+addEventListener('resize', placePeople); new ResizeObserver(placePeople).observe(game);
+// While you play, the tiles fade to 10% while your pointer is on them so they never hide the battlefield.
+// They never take clicks (only the collapse button does). Spectators always see them at full strength.
+function nearPeople(e) {
+  const t = $('tiles').getBoundingClientRect(), pad = 0;
+  const near = !!e && controlling() && t.width > 0 && e.clientX > t.left - pad && e.clientX < t.right + pad && e.clientY > t.top - pad && e.clientY < t.bottom + pad;
+  $('people').classList.toggle('near', near);
+}
+game.addEventListener('pointermove', nearPeople); game.addEventListener('pointerleave', () => nearPeople(null));
+
+// ---- seats + rail ----
+function render() {
+  const box = $('seats'); box.textContent = '';
+  for (const s of state.seats) {
+    const b = document.createElement('button'), mine = s.controller === me;
+    b.className = `rb seat ${mine ? 'mine' : s.controller ? 'taken' : 'free'} ${s.seat === watching ? 'on' : ''}`;
+    b.innerHTML = `${s.seat}<i></i>`;
+    b.dataset.tip = `Seat ${s.seat} — ${mine ? 'you are playing' : s.controller ? s.controllerName + ' is playing' : 'free'}${s.watchers ? ` · ${s.watchers} watching` : ''}`;
+    b.onclick = () => watch(s.seat); box.appendChild(b);
+  }
+  const cur = state.seats.find((s) => s.seat === watching), mine = controlling();
+  $('ctl').disabled = !cur || (!mine && !!cur.controller);
+  $('ctl').classList.toggle('live', mine);
+  $('ctl').dataset.tip = mine ? 'Release control' : cur?.controller ? `${cur.controllerName} is playing this seat` : 'Take control of this seat';
+  game.classList.toggle('ctl', mine); game.classList.toggle('spr', hasCursorArt()); placeCursor(); shortcutTip();
+  // floating button on the picture: take a free seat, or ask the current player to hand theirs over
+  const take = $('take'), waiting = !!cur?.controller && asked === cur.seat;
+  if (asked !== null && !state.seats.some((s) => s.seat === asked && s.controller && s.controller !== me)) asked = null;
+  take.style.display = cur && !mine ? 'flex' : 'none'; take.disabled = waiting;
+  if (cur && !mine) take.innerHTML = icon('ctl') + `<span>${!cur.controller ? 'Take control' : waiting ? `Waiting for ${esc(cur.controllerName)}…` : `Ask ${esc(cur.controllerName)} for control`}</span>`;
+  if (pendingAsk && (mySeat() !== pendingAsk.seat || !state.people.some((p) => p.id === pendingAsk.from))) closeAsk();
+  if (cur) banner(mine ? `Seat ${cur.seat} · <b>you are playing</b>` : cur.controller ? `Watching seat ${cur.seat} · ${esc(cur.controllerName)} is playing` : `Watching seat ${cur.seat} · free — press the controller button to play`, !mine && !cur.controller);
+  renderPeople(); showClock();
+}
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let asked = null, pendingAsk = null, askTimer = 0;
+$('take').onclick = () => {
+  const cur = state.seats.find((s) => s.seat === watching); if (!cur) return;
+  if (!cur.controller) send({ t: 'claim', seat: watching });
+  else { asked = cur.seat; send({ t: 'request', seat: cur.seat }); setTimeout(() => { if (asked === cur.seat) { asked = null; render(); } }, 25000); render(); }
+  game.focus();
+};
+function showAsk(m) {
+  pendingAsk = m; $('askText').textContent = `${m.name} would like to play seat ${m.seat}.`; $('ask').classList.add('open');
+  clearTimeout(askTimer); askTimer = setTimeout(() => answer(false), 20000); // no reply counts as keeping the seat
+}
+function closeAsk() { clearTimeout(askTimer); pendingAsk = null; $('ask').classList.remove('open'); }
+function answer(give) { if (pendingAsk) send({ t: 'answer', seat: pendingAsk.seat, to: pendingAsk.from, give }); closeAsk(); game.focus(); }
+$('askYes').onclick = () => answer(true); $('askNo').onclick = () => answer(false);
+$('ctl').onclick = () => { send(controlling() ? { t: 'release' } : { t: 'claim', seat: watching }); game.focus(); };
+
+// ---- game audio: Opus packets -> WebCodecs -> Web Audio, scheduled back to back with a small cushion ----
+let actx = null, gain = null, adec = null, nextT = 0;
+let soundNote = null;
+function soundHint(text) { // stays up until sound actually plays (or for good, if this browser cannot play it)
+  if (!text) { soundNote?.remove(); soundNote = null; return; }
+  if (!soundNote) { soundNote = document.createElement('div'); soundNote.className = 'toast'; $('toasts').appendChild(soundNote); }
+  soundNote.textContent = text;
+}
+function audioInit() {
+  if (actx) return;
+  if (!('AudioDecoder' in window)) { toast('This browser cannot play the game sound. Voice chat still works; use Chrome, Edge or a recent Safari for game sound.'); return; }
+  actx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  gain = actx.createGain(); gain.connect(actx.destination); applyVolume();
+  // Browsers keep sound off until the first click or key press on the page (e.g. after an automatic rejoin).
+  actx.onstatechange = () => soundHint(actx.state === 'running' ? '' : 'Sound is off until you click or press a key here.');
+  setTimeout(() => actx.onstatechange(), 800);
+}
+function onAudio(buf) {
+  if (!actx || actx.state !== 'running') return;
+  if (!adec || adec.state !== 'configured') {
+    adec = new AudioDecoder({ output: playAudio, error: (e) => { console.warn('audio decoder', e); adec = null; } });
+    adec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+  }
+  adec.decode(new EncodedAudioChunk({ type: 'key', timestamp: new DataView(buf).getFloat64(1, true) * 1000, data: new Uint8Array(buf, 9) }));
+}
+function playAudio(d) {
+  const n = d.numberOfFrames, ab = actx.createBuffer(d.numberOfChannels, n, d.sampleRate), tmp = new Float32Array(n);
+  for (let ch = 0; ch < d.numberOfChannels; ch++) { d.copyTo(tmp, { planeIndex: ch, format: 'f32-planar' }); ab.copyToChannel(tmp, ch); }
+  d.close();
+  const now = actx.currentTime;
+  if (nextT < now + 0.005) nextT = now + 0.06;   // start, or ran dry: rebuild the cushion
+  if (nextT > now + 0.3) return;                 // too far ahead (burst after a stall): drop to stay live
+  const src = actx.createBufferSource(); src.buffer = ab; src.connect(gain); src.start(nextT); nextT += ab.duration;
+}
+for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { if (actx && actx.state !== 'running') actx.resume(); room?.startAudio().catch(() => {}); }, true); // browsers need a gesture before playing sound
+
+// ---- voice and webcams (LiveKit), kept small: the game stream gets the bandwidth. Optional. ----
+const LK = window.LivekitClient;
+async function connectVoice() {
+  if (!LK || !auth.livekitUrl) { renderPeople(); return; }
+  const { RoomEvent, Track } = LK;
+  room = new LK.Room({ adaptiveStream: true, dynacast: true,
+    videoCaptureDefaults: { resolution: { width: 320, height: 240, frameRate: 15 } },
+    publishDefaults: { simulcast: false, videoEncoding: { maxBitrate: 120_000, maxFramerate: 15 }, audioPreset: LK.AudioPresets.speech, dtx: true, red: false } });
+  room.on(RoomEvent.TrackSubscribed, (track) => {
+        if (track.kind === Track.Kind.Audio) { const a = track.attach(); a.style.display = 'none'; document.body.appendChild(a); }
+        renderPeople();
+      })
+      .on(RoomEvent.TrackUnsubscribed, (track) => { track.detach().forEach((el) => el.remove()); renderPeople(); })
+      .on(RoomEvent.ParticipantConnected, renderPeople).on(RoomEvent.ParticipantDisconnected, renderPeople)
+      .on(RoomEvent.TrackMuted, renderPeople).on(RoomEvent.TrackUnmuted, renderPeople)
+      .on(RoomEvent.LocalTrackPublished, renderPeople).on(RoomEvent.LocalTrackUnpublished, renderPeople)
+      .on(RoomEvent.ActiveSpeakersChanged, (sp) => { const ids = new Set(sp.map((p) => p.identity)); document.querySelectorAll('.tile').forEach((t) => t.classList.toggle('speaking', ids.has(t.dataset.id))); });
+  try { await room.connect(auth.livekitUrl, auth.livekitToken); }
+  catch (e) { room = null; toast('Voice and webcams are unavailable on this connection.'); }
+  renderPeople();
+}
+
+const camEls = new Map(); // person id -> { track, el }
+function camEl(id, track) {
+  const old = camEls.get(id);
+  if (old && old.track === track) return old.el;
+  if (old) { old.track.detach(old.el); old.el.remove(); }
+  const el = track.attach(); el.muted = true; camEls.set(id, { track, el });
+  return el;
+}
+function renderPeople() {
+  const box = $('tiles'); box.textContent = '';
+  const shown = new Set();
+  for (const person of state.people || []) {
+    const local = person.id === me, p = room && (local ? room.localParticipant : room.remoteParticipants.get(person.id));
+    const t = document.createElement('div'); t.className = 'tile'; t.dataset.id = person.id;
+    const cam = p?.getTrackPublication(LK.Track.Source.Camera), mic = p?.getTrackPublication(LK.Track.Source.Microphone);
+    const name = person.name || 'Player', seat = state.seats.find((s) => s.controller === person.id);
+    if (cam?.track && !cam.isMuted) { shown.add(person.id); t.appendChild(camEl(person.id, cam.track)); }
+    else { const a = document.createElement('div'); a.className = 'av'; a.textContent = name.slice(0, 1).toUpperCase(); t.appendChild(a); }
+    t.insertAdjacentHTML('beforeend', `${mic && !mic.isMuted ? '' : `<span class="mm">${icon('micOff')}</span>`}${seat ? `<em>${seat.seat}</em>` : ''}<div class="nm">${esc(name)}${local ? ' (you)' : ''}</div>`);
+    box.appendChild(t);
+  }
+  for (const [id, c] of camEls) if (!shown.has(id)) { c.track.detach(c.el); c.el.remove(); camEls.delete(id); }
+  const hidden = $('people').classList.contains('hidden');
+  $('pplToggle').textContent = hidden ? '‹' : '›'; $('pplToggle').title = hidden ? `Show players (${(state.people || []).length})` : 'Hide players';
+  placePeople();
+  const lp = room?.localParticipant;
+  $('mic').classList.toggle('live', !!lp?.isMicrophoneEnabled); $('mic').innerHTML = icon(lp?.isMicrophoneEnabled ? 'mic' : 'micOff');
+  $('cam').classList.toggle('live', !!lp?.isCameraEnabled);
+  $('mic').disabled = $('cam').disabled = !room;
+}
+const toggleDev = (fn, cur, label) => async () => { try { await room.localParticipant[fn](!room.localParticipant[cur]); } catch (e) { toast(`${label} is not available: ${e.message}`); } renderPeople(); };
+$('mic').onclick = toggleDev('setMicrophoneEnabled', 'isMicrophoneEnabled', 'Microphone');
+$('cam').onclick = toggleDev('setCameraEnabled', 'isCameraEnabled', 'Camera');
+
+// ---- sound, panels, settings ----
+function applyVolume() {
+  const muted = store.get('muted') === '1';
+  if (gain) gain.gain.value = muted ? 0 : (store.get('vol') || 80) / 100;
+  $('snd').innerHTML = icon(muted ? 'sndOff' : 'snd'); $('snd').classList.toggle('off', muted);
+  $('snd').dataset.tip = muted ? 'Unmute game sound' : 'Mute game sound';
+}
+$('snd').onclick = () => { store.set('muted', store.get('muted') === '1' ? '0' : '1'); applyVolume(); };
+$('vol').value = store.get('vol') || 80;
+$('vol').oninput = () => { store.set('vol', $('vol').value); if (store.get('muted') === '1') store.set('muted', '0'); applyVolume(); };
+applyVolume();
+const showQ = () => { $('qv').textContent = `${QUALITIES[$('q').value] / 1000} Mbit/s`; };
+$('q').value = QUALITIES.indexOf(quality()); showQ();
+$('q').oninput = showQ;
+$('q').onchange = () => { store.set('q', QUALITIES[$('q').value]); gotKey = false; sendWatch(); };
+// picture size: fit the window, or exact game pixels (1x) / doubled (2x); larger than the window scrolls
+function applyScale() {
+  const mode = store.get('scale') || 'auto', st = $('stage'), dpr = devicePixelRatio || 1;
+  st.classList.toggle('fixed', mode !== 'auto');
+  const k = mode === 'auto' ? Math.min(st.clientWidth / GW, st.clientHeight / GH) : +mode / dpr;
+  // Double: the canvas holds 2x2 blocks per game pixel, drawn without smoothing, and maps 1:1 to screen pixels
+  const mul = mode === '2' ? 2 : 1;
+  if (game.width !== GW * mul || game.height !== GH * mul) { game.width = GW * mul; game.height = GH * mul; }
+  game.style.width = `${Math.floor(GW * k)}px`; game.style.height = `${Math.floor(GH * k)}px`;
+}
+$('scale').value = store.get('scale') || 'auto';
+$('scale').onchange = () => { store.set('scale', $('scale').value); applyScale(); };
+new ResizeObserver(applyScale).observe($('stage')); applyScale();
+$('stage').addEventListener('scroll', () => { placePeople(); placeCursor(); });
+$('showPpl').checked = store.get('pplOff') !== '1';
+$('showPpl').onchange = () => { store.set('pplOff', $('showPpl').checked ? '0' : '1'); $('people').classList.toggle('off', !$('showPpl').checked); };
+$('people').classList.toggle('off', store.get('pplOff') === '1');
+$('ppl').onclick = $('pplToggle').onclick = () => { const h = $('people').classList.toggle('hidden'); store.set('people', h ? '0' : '1'); $('ppl').classList.toggle('on', !h); renderPeople(); game.focus(); };
+if (store.get('people') === '0') $('people').classList.add('hidden');
+$('ppl').classList.toggle('on', !$('people').classList.contains('hidden'));
+$('inv').onclick = () => navigator.clipboard.writeText(state.invite).then(() => toast('Invite link copied. Anyone with it can join.'), () => prompt('Invite link', state.invite));
+$('cfg').onclick = (e) => { e.stopPropagation(); $('pop').classList.toggle('open'); };
+document.addEventListener('pointerdown', (e) => { if (!$('pop').contains(e.target) && e.target !== $('cfg')) $('pop').classList.remove('open'); });
+$('showStats').checked = store.get('stats') === '1';
+$('showStats').onchange = () => store.set('stats', $('showStats').checked ? '1' : '0');
+$('leave').onclick = () => { store.set('code', ''); store.set('seat', ''); location.href = location.pathname; };
+// Fullscreen also locks the keyboard to the page where the browser supports it (Chrome, Edge), so
+// Ctrl+1..9, Ctrl+W, Alt, Esc and the function keys reach the game instead of the browser.
+$('fs').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : $('app').requestFullscreen()).then(() => game.focus()).catch(() => {});
+document.addEventListener('fullscreenchange', () => {
+  if (document.fullscreenElement) { navigator.keyboard?.lock?.().then(() => toast('Keyboard locked to the game. Hold Esc to leave fullscreen.'), () => {}); }
+  else navigator.keyboard?.unlock?.();
+});
+let tipped = false; // outside fullscreen the browser keeps some shortcuts for itself: say so once
+function shortcutTip() { if (!tipped && controlling() && !document.fullscreenElement && navigator.keyboard?.lock) { tipped = true; toast('Tip: play in fullscreen so Ctrl+number and Esc reach the game.'); } }
+addEventListener('beforeunload', (e) => { if (mySeat() !== null) { e.preventDefault(); e.returnValue = ''; } }); // a stray Ctrl+W asks first
+let railTimer = 0;
+const openRail = (on) => { clearTimeout(railTimer); $('rail').classList.toggle('open', on); };
+$('handle').addEventListener('pointerenter', () => openRail(true));
+$('handle').addEventListener('click', () => openRail(!$('rail').classList.contains('open')));
+$('rail').addEventListener('pointerenter', () => openRail(true));
+$('rail').addEventListener('pointerleave', () => { railTimer = setTimeout(() => openRail(false), 500); });
+document.addEventListener('fullscreenchange', () => openRail(false));
+if (matchMedia('(pointer: coarse)').matches) $('rmb').style.display = '';
+$('rmb').onclick = () => { rmbNext = !rmbNext; $('rmb').classList.toggle('on', rmbNext); };
+
+// ---- input: only while this browser controls the seat it is watching ----
+function pos(e) {
+  const r = game.getBoundingClientRect();
+  return { x: Math.max(0, Math.min(GW - 1, Math.round((e.clientX - r.left) * GW / r.width))),
+           y: Math.max(0, Math.min(GH - 1, Math.round((e.clientY - r.top) * GH / r.height))) };
+}
+const input = (o) => { if (controlling()) send(o); };
+let pendingMove = null, touchBtn = 0;
+game.addEventListener('pointermove', (e) => { pendingMove = pos(e); });
+setInterval(() => { if (pendingMove) { input({ t: 'move', ...pendingMove }); pendingMove = null; } }, 8);
+// Leaving the video (toward the rail, the webcams, another window) would leave the game cursor on the
+// map edge and scroll forever, so park it just inside the edge.
+const EDGE = 24;
+function park(e) {
+  if (e.buttons) return;
+  const p = pos(e); pendingMove = null;
+  input({ t: 'move', x: Math.max(EDGE, Math.min(GW - 1 - EDGE, p.x)), y: Math.max(EDGE, Math.min(GH - 1 - EDGE, p.y)) });
+}
+game.addEventListener('pointerleave', park); game.addEventListener('pointercancel', park);
+game.addEventListener('pointerdown', (e) => {
+  game.focus(); game.setPointerCapture(e.pointerId); pendingMove = null;
+  touchBtn = rmbNext ? 2 : e.button; if (rmbNext) { rmbNext = false; $('rmb').classList.remove('on'); }
+  input({ t: 'down', b: touchBtn, ...pos(e) }); e.preventDefault();
+});
+game.addEventListener('pointerup', (e) => { pendingMove = null; input({ t: 'up', b: e.pointerType === 'mouse' ? e.button : touchBtn, ...pos(e) }); e.preventDefault(); });
+game.addEventListener('contextmenu', (e) => e.preventDefault());
+const keyEv = (down) => (e) => {
+  if (document.activeElement !== game || !controlling() || e.keyCode === 122) return;
+  if (!(down && e.repeat)) input({ t: 'key', vk: e.keyCode, down, ch: e.key.length === 1 ? e.key : undefined });
+  e.preventDefault();
+};
+addEventListener('keydown', keyEv(true)); addEventListener('keyup', keyEv(false));
+// Losing focus means we will never see the key-up or button-up: tell the host to let go of everything.
+const letGo = () => { if (mySeat() !== null) send({ t: 'idle' }); };
+addEventListener('blur', letGo); document.addEventListener('visibilitychange', () => { if (document.hidden) letGo(); });
+game.addEventListener('blur', letGo);
+
+// ---- game clock: minutes since the watched game started, kept deliberately dim ----
+let stateAt = 0;
+function showClock() {
+  const s = state.seats.find((x) => x.seat === watching);
+  if (!s?.started || !state.now) { $('clock').textContent = ''; return; }
+  const m = Math.max(0, Math.floor((state.now - s.started + performance.now() - stateAt) / 60000));
+  $('clock').textContent = m < 60 ? `${m} min` : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')} min`;
+}
+setInterval(showClock, 5000);
+
+// ---- stats ----
+setInterval(() => {
+  $('stats').style.display = $('showStats').checked ? '' : 'none';
+  $('stats').textContent = `${GW}×${GH} · ${stat.frames} fps · ${(stat.bytes * 8 / 1e6).toFixed(1)} Mbit/s · ping ${stat.rtt.toFixed(0)} ms`;
+  stat.frames = 0; stat.bytes = 0;
+  const id = ++stat.id; stat.pings.set(id, performance.now()); send({ t: 'ping', id });
+}, 1000);
+if (!('VideoDecoder' in window)) center('This browser cannot decode the game video (no WebCodecs). Use a current Chrome, Edge or Safari.');
+</script>
+</body>
+</html>
