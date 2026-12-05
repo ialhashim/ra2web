@@ -339,6 +339,10 @@ for line in sys.stdin:
         if ev.get("t") == "track":
             tracked[:] = [int(h) for h in ev["hwnds"]]
             continue
+        if ev.get("t") == "save":  # one game asks, every game of the match saves on the same frame
+            u.PostMessageW(wintypes.HWND(int(ev["hwnd"])), WM_REMOTE_AI, 0, 0x200)
+            say({"t": "save", "id": ev.get("id"), "ok": True})
+            continue
         if ev.get("t") == "freeze":
             say(freeze(ev))
             continue

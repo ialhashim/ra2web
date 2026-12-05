@@ -51,7 +51,8 @@
   #banner.hide { opacity: 0; }
   #banner b { color: var(--accent); font-weight: 600; }
   #center { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); padding: 24px; pointer-events: none; }
-  #center button { pointer-events: auto; margin-top: 12px; background: var(--accent); color: #04121f; border: 0; border-radius: 8px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
+  #center.veil { background: #0b0e12b0; color: var(--text); font-size: 18px; z-index: 3; }
+  #center button { pointer-events: auto; display: block; margin: 12px auto 0; background: var(--accent); color: #04121f; border: 0; border-radius: 8px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
   #take { position: absolute; top: 54px; left: 50%; transform: translateX(-50%); display: none; gap: 8px; align-items: center; padding: 10px 18px; border: 0; border-radius: 999px; background: var(--accent); color: #04121f; font-weight: 600; cursor: pointer; box-shadow: 0 6px 24px #000a; white-space: nowrap; z-index: 4; }
   #take:disabled { background: var(--panel2); color: var(--dim); cursor: default; }
   #aiBtn { position: absolute; top: 100px; left: 50%; transform: translateX(-50%); display: none; padding: 6px 14px; border: 1px solid var(--line); border-radius: 999px; background: #0b1016cc; color: var(--dim); font-size: 12px; cursor: pointer; white-space: nowrap; z-index: 4; }
@@ -90,6 +91,36 @@
   #pop button { background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; cursor: pointer; }
   #pop small { color: var(--dim); }
 
+  /* ---- match panel: set up a match, pause, checkpoints ---- */
+  #matchPanel { position: absolute; inset: 0; display: none; background: var(--bg); z-index: 9; overflow: auto; padding: 18px 22px 30px; -webkit-user-select: text; user-select: text; }
+  #matchPanel.open { display: block; }
+  #matchPanel h2 { margin: 0 0 4px; font-size: 18px; } #matchPanel h3 { margin: 18px 0 8px; font-size: 12px; color: var(--dim); text-transform: uppercase; letter-spacing: .6px; }
+  #matchPanel .top { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; } #matchPanel .top .grow { flex: 1; }
+  #matchPanel button, #matchPanel select, #matchPanel input[type=text] { background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; cursor: pointer; }
+  #matchPanel input[type=text] { cursor: text; width: 100%; }
+  #matchPanel button.go { background: var(--accent); color: #04121f; border-color: transparent; font-weight: 600; }
+  #matchPanel button.danger { color: var(--bad); }
+  #matchPanel button:disabled { opacity: .45; cursor: default; }
+  #matchPanel .tab.on { background: #173a5e; border-color: #2c5f93; color: #cfe5ff; }
+  #matchPanel .cols { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 18px; }
+  @media (max-width: 760px) { #matchPanel .cols { grid-template-columns: 1fr; } }
+  #mapList { height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; background: var(--panel); }
+  #mapList div { padding: 4px 9px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #mapList div:hover { background: var(--panel2); } #mapList div.on { background: #173a5e; color: #cfe5ff; }
+  #mapView { position: relative; margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #000; min-height: 60px; }
+  #mapView img { display: block; width: 100%; }
+  #mapView b { position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%; background: #000c; border: 2px solid #ffd84a; color: #ffd84a; font-size: 11px; display: grid; place-items: center; }
+  #players { display: grid; gap: 6px; }
+  #players .pl { display: grid; grid-template-columns: 22px minmax(120px, 2fr) minmax(90px, 1fr) minmax(90px, 1fr) 82px 62px 30px; gap: 6px; align-items: center; }
+  #players .pl > * { min-width: 0; width: 100%; } #players .pl span { color: var(--dim); text-align: right; }
+  #players .head { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  #options { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; }
+  #options label { display: flex; gap: 7px; align-items: center; } #options label.sel { display: grid; gap: 3px; color: var(--dim); font-size: 12px; } #options select { color: var(--text); }
+  #options .forced { opacity: .5; }
+  .cp { display: flex; gap: 10px; align-items: center; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; background: var(--panel); }
+  .cp .grow { flex: 1; } .cp small { color: var(--dim); }
+  #matchNote { color: var(--dim); margin: 4px 0 0; }
+
   /* fullscreen: the rail slides away behind a handle so the game gets the whole screen */
   #handle { display: none; }
   #app:fullscreen { grid-template-columns: 0 1fr; }
@@ -121,6 +152,9 @@
     <button class="rb" id="cam" data-tip="Camera"></button>
     <button class="rb" id="ppl" data-tip="Show or hide players"></button>
     <button class="rb" id="inv" data-tip="Copy invite link" style="display:none"></button>
+    <div class="sep"></div>
+    <button class="rb" id="mat" data-tip="Match: set up, pause, checkpoints"></button>
+    <button class="rb" id="pau" data-tip="Pause the match for everyone" style="display:none"></button>
     <div class="spacer"></div>
     <div id="clock" title="Time since this game started"></div>
     <button class="rb" id="fs" data-tip="Fullscreen (all game shortcuts work; hold Esc to leave)"></button>
@@ -137,6 +171,29 @@
     <div id="stats"></div>
     <div id="toasts"></div>
     <aside id="people"><button id="pplToggle"></button><div id="tiles"></div></aside>
+    <div id="matchPanel">
+      <div class="top"><button class="tab" id="tabNow">This match</button><button class="tab" id="tabNew">New match</button><span class="grow"></span><button id="matchClose">Close</button></div>
+      <div id="paneNow"></div>
+      <div id="paneNew" style="display:none">
+        <div class="cols">
+          <div>
+            <input type="text" id="mapSearch" placeholder="Search maps…">
+            <div class="top" style="margin:6px 0 0"><select id="mapCount"></select><select id="mapMode" class="grow"></select></div>
+            <div id="mapList"></div>
+            <div id="mapView"></div>
+            <p id="matchNote"></p>
+          </div>
+          <div>
+            <h3 style="margin-top:0">Players</h3>
+            <div id="players"></div>
+            <div class="top" style="margin-top:8px"><button id="addPlayer">Add a player</button><span class="grow"></span></div>
+            <h3>Options</h3>
+            <div id="options"></div>
+            <div class="top" style="margin-top:18px"><button class="go" id="launch">Start match</button><span id="launchNote" style="color:var(--dim)"></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
   </main>
   <div id="pop">
     <label>Game volume <input id="vol" type="range" min="0" max="100"></label>
@@ -161,10 +218,11 @@ const IC = {
   ppl: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2 20a7 7 0 0 1 14 0M16.5 4.3a3.5 3.5 0 0 1 0 6.4M18.5 14.5A6 6 0 0 1 22 20',
   fs: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', cfg: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
   inv: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+  mat: 'M4 5h16v14H4zM4 10h16M9 5v14', pau: 'M8 5v14M16 5v14', play: 'M7 5l12 7-12 7z',
   rmb: 'M12 3a6 6 0 0 0-6 6v6a6 6 0 0 0 12 0V9a6 6 0 0 0-6-6zM12 3v7h6',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24"><path d="${IC[name]}"/></svg>`;
-for (const id of ['ctl', 'snd', 'mic', 'cam', 'ppl', 'inv', 'fs', 'cfg', 'rmb']) $(id).innerHTML = icon(id);
+for (const id of ['ctl', 'snd', 'mic', 'cam', 'ppl', 'inv', 'fs', 'cfg', 'rmb', 'mat', 'pau']) $(id).innerHTML = icon(id);
 
 // ---- remembered per browser: name, code, player id, preferences ----
 const store = { get: (k) => localStorage.getItem('ra2web.' + k) || '', set: (k, v) => localStorage.setItem('ra2web.' + k, v) };
@@ -174,7 +232,7 @@ $('code').value = urlCode || store.get('code'); $('name').value = store.get('nam
 
 const game = $('game'), ctx = game.getContext('2d', { alpha: false, desynchronized: true });
 let GW = 1280, GH = 720; // game picture size in game pixels (the canvas itself is 2x that in Double mode)
-let me = null, auth = null, ws = null, wsBackoff = 500, state = { seats: [], people: [], invite: '' }, watching = store.get('seat') || null, wanted = store.get('seat') || null;
+let me = null, auth = null, ws = null, wsBackoff = 500, state = { seats: [], people: [], invite: '', match: { busy: false, current: null, recent: [] } }, watching = store.get('seat') || null, wanted = store.get('seat') || null;
 let decoder = null, gotKey = false, latest = null, room = null, rmbNext = false;
 const stat = { frames: 0, bytes: 0, rtt: 0, pings: new Map(), id: 0 };
 
@@ -269,6 +327,7 @@ function onControl(m) {
   if (m.t === 'pong') { const t0 = stat.pings.get(m.id); if (t0) { stat.rtt = performance.now() - t0; stat.pings.delete(m.id); } return; }
   if (m.t === 'cur') { if (m.seat === watching) { cur.f = m.f; cur.rx = m.x; cur.ry = m.y; placeCursor(); } return; }
   if (m.t === 'ask') return showAsk(m);
+  if (m.t === 'matchResult') { if (!m.ok) toast(m.error || 'That did not work.'); else if (m.op === 'start' || m.op === 'rollback') { $('matchPanel').classList.remove('open'); game.focus(); } return; }
   if (m.t === 'answered') {
     asked = null;
     toast(m.given ? `${m.name} gave you seat ${m.seat}.` : m.why === 'busy' ? `Someone else is already asking for seat ${m.seat}. Try again in a moment.`
@@ -288,9 +347,13 @@ function onControl(m) {
   // `wanted` is the seat this browser chose. If its game goes away for a while (window minimised, game
   // relaunched, host restarted) we show something else meanwhile and return to it when it is back.
   const has = (n) => state.seats.some((s) => s.seat === n);
-  if (!state.seats.length) { watching = null; center('The host has not started a game yet.'); }
+  if (!state.seats.length) { watching = null; state.match.busy || state.match.current ? center('Starting the games…') : center('No match is running.', { label: 'Set up a match', fn: () => openMatch('new') }); }
   else if (wanted && has(wanted) && watching !== wanted) watch(wanted);
   else if (!has(watching)) watch(state.seats[0].seat, true);
+  const paused = !!state.match.current?.paused && state.seats.length > 0;
+  if (paused) center('The match is paused.', { label: 'Resume', fn: () => send({ t: 'match', op: 'resume' }) });
+  else if (pausedShown) center('');
+  pausedShown = paused; $('center').classList.toggle('veil', paused);
   if (before && !mySeat()) toast('You no longer control a seat.');
   render();
 }
@@ -411,6 +474,7 @@ const seatWho = (s) => (s.controller === me ? 'you are playing'
   : s.controller ? (s.away ? `${s.controllerName} is away${s.ai ? ' · computer is playing' : ''}` : `${s.controllerName} is playing`)
   : s.ai ? 'computer is playing' : 'free');
 function render() {
+  renderMatch();
   const box = $('seats'); box.textContent = '';
   for (const s of state.seats) {
     const b = document.createElement('button'), mine = s.controller === me;
@@ -654,6 +718,125 @@ function showClock() {
   $('clock').textContent = m < 60 ? `${m} min` : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')} min`;
 }
 setInterval(showClock, 5000);
+
+// ---- match panel ----
+let pausedShown = false, catalog = null, setup = null, mapShown = 60;
+const TEAMS = ['–', 'A', 'B', 'C', 'D'];
+const el = (tag, props = {}, kids = []) => { const e = Object.assign(document.createElement(tag), props); for (const k of [].concat(kids)) e.append(k); return e; };
+const options = (list, value) => list.map(([v, text]) => el('option', { value: v, textContent: text, selected: String(v) === String(value) }));
+const ago = (t) => { const s = Math.max(0, (state.now + (performance.now() - stateAt) - t) / 1000); return s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+function openMatch(tab) {
+  $('matchPanel').classList.add('open'); $('pop').classList.remove('open');
+  showTab(tab || (state.match.current ? 'now' : 'new'));
+}
+function showTab(tab) {
+  $('tabNow').classList.toggle('on', tab === 'now'); $('tabNew').classList.toggle('on', tab === 'new');
+  $('paneNow').style.display = tab === 'now' ? '' : 'none'; $('paneNew').style.display = tab === 'new' ? '' : 'none';
+  if (tab === 'new') loadCatalog();
+  renderMatch();
+}
+$('mat').onclick = () => ($('matchPanel').classList.contains('open') ? $('matchPanel').classList.remove('open') : openMatch());
+$('matchClose').onclick = () => { $('matchPanel').classList.remove('open'); game.focus(); };
+$('tabNow').onclick = () => showTab('now'); $('tabNew').onclick = () => showTab('new');
+$('pau').onclick = () => send({ t: 'match', op: state.match.current?.paused ? 'resume' : 'pause' });
+
+function renderMatch() {
+  const m = state.match, cur = m.current;
+  $('pau').style.display = cur && state.seats.length ? '' : 'none';
+  $('pau').innerHTML = icon(cur?.paused ? 'play' : 'pau'); $('pau').classList.toggle('live', !!cur?.paused);
+  $('pau').dataset.tip = cur?.paused ? 'Resume the match' : 'Pause the match for everyone';
+  if (!$('matchPanel').classList.contains('open') || $('paneNow').style.display === 'none') return;
+  const box = $('paneNow'); box.textContent = '';
+  const rollback = (match, c, label) => el('button', { textContent: label, disabled: m.busy, onclick: () => { if (confirm(`Start every seat again from this checkpoint (${c.minutes} min into the match)? What happened after it is lost.`)) send({ t: 'match', op: 'rollback', match, index: c.index }); } });
+  const row = (match, c, label) => el('div', { className: 'cp' }, [el('div', { className: 'grow' }, [`${c.minutes} min into the match `, el('small', { textContent: `· saved ${ago(c.at)}` })]), rollback(match, c, label)]);
+  if (cur) {
+    box.append(el('h2', { textContent: `${cur.mapName} · ${cur.mode}` }),
+      el('div', { style: 'color:var(--dim);margin-bottom:10px', textContent: `${cur.seats} seat${cur.seats > 1 ? 's' : ''}${cur.players > cur.seats ? ` + ${cur.players - cur.seats} built-in computer player${cur.players - cur.seats > 1 ? 's' : ''}` : ''} · started ${ago(cur.started)}${cur.loaded !== null ? ' from a checkpoint' : ''}${cur.paused ? ' · paused' : ''}` }),
+      el('div', { className: 'top' }, [
+        el('button', { className: 'go', textContent: cur.paused ? 'Resume' : 'Pause for everyone', disabled: m.busy || !state.seats.length, onclick: () => send({ t: 'match', op: cur.paused ? 'resume' : 'pause' }) }),
+        el('button', { textContent: 'Save a checkpoint now', disabled: m.busy || cur.paused || !state.seats.length, onclick: () => { send({ t: 'match', op: 'save' }); toast('Saving…'); } }),
+        el('button', { className: 'danger', textContent: 'End match', disabled: m.busy, onclick: () => { if (confirm('Close all games of this match? Its checkpoints are kept.')) send({ t: 'match', op: 'stop' }); } })]),
+      el('h3', { textContent: 'Checkpoints of this match' }));
+    const cps = (m.recent.find((r) => r.id === cur.id)?.checkpoints || []).slice().reverse();
+    if (!cps.length) box.append(el('div', { style: 'color:var(--dim)', textContent: 'The first one appears after about a minute of play.' }));
+    for (const c of cps) box.append(row(cur.id, c, 'Go back to here'));
+  } else box.append(el('h2', { textContent: m.busy ? 'Starting…' : state.seats.length ? 'A match started on the host' : 'No match is running' }),
+    el('div', { style: 'color:var(--dim)', textContent: state.seats.length ? 'It was not set up here, so it has no pause or checkpoints.' : 'Set one up under “New match”, or continue an earlier one below.' }));
+  const old = m.recent.filter((r) => r.id !== cur?.id && r.checkpoints.length);
+  if (old.length) box.append(el('h3', { textContent: 'Earlier matches' }));
+  for (const r of old) {
+    box.append(el('div', { style: 'margin:10px 0 6px', textContent: `${r.mapName} · ${r.mode} · ${r.players} players · ${ago(r.created)}` }));
+    for (const c of r.checkpoints.slice().reverse()) box.append(row(r.id, c, 'Continue from here'));
+  }
+}
+
+async function loadCatalog() {
+  if (catalog) return drawSetup();
+  $('matchNote').textContent = 'Loading the map list…';
+  try { catalog = await (await fetch(`/api/catalog?id=${encodeURIComponent(auth.identity)}&sig=${encodeURIComponent(auth.sig)}`)).json(); }
+  catch { $('matchNote').textContent = 'The host did not send its map list.'; return; }
+  try { setup = JSON.parse(store.get('setup')); } catch { setup = null; }
+  if (!setup || !catalog.maps.some((x) => x.id === setup.map)) setup = { map: (catalog.maps.find((x) => x.max >= 4 && x.modes.includes('Battle')) || catalog.maps[0]).id, mode: '', count: 0, options: {}, players: [{ kind: 'seat' }, { kind: 'seat', computer: true }] };
+  $('mapCount').replaceChildren(...options([[0, 'Any size'], ...[2, 3, 4, 5, 6, 7, 8].map((n) => [n, `${n} players`])], setup.count || 0));
+  drawSetup();
+}
+const theMap = () => catalog.maps.find((x) => x.id === setup.map);
+function drawSetup() {
+  const map = theMap();
+  if (!map.modes.includes(setup.mode)) setup.mode = map.modes.includes('Battle') ? 'Battle' : map.modes[0];
+  setup.players = setup.players.slice(0, map.max); while (setup.players.length < 2) setup.players.push({ kind: 'seat', computer: true });
+  store.set('setup', JSON.stringify(setup));
+  // maps
+  const want = $('mapSearch').value.trim().toLowerCase(), count = +$('mapCount').value;
+  const list = catalog.maps.filter((x) => (!want || x.name.toLowerCase().includes(want)) && (!count || x.max === count));
+  $('mapList').replaceChildren(...list.slice(0, mapShown).map((x) => el('div', { textContent: x.name, className: x.id === setup.map ? 'on' : '', onclick: () => { setup.map = x.id; drawSetup(); } })),
+    ...(list.length > mapShown ? [el('div', { textContent: `Show ${list.length - mapShown} more…`, style: 'color:var(--dim)', onclick: () => { mapShown += 200; drawSetup(); } })] : []));
+  $('mapMode').replaceChildren(...options(map.modes.map((x) => [x, x]), setup.mode));
+  const view = $('mapView'); view.textContent = '';
+  if (map.preview) {
+    view.append(el('img', { src: `/api/preview?map=${encodeURIComponent(map.id)}&id=${encodeURIComponent(auth.identity)}&sig=${encodeURIComponent(auth.sig)}`, alt: '' }));
+    const W = map.size[2], [lx, ly, lw, lh] = map.local;
+    map.starts.forEach((p, i) => { // where each start position is on the preview picture
+      const x = ((p.x - p.y + W - 1) / 2 - lx) / lw, y = ((p.x + p.y - W - 1) / 2 - ly) / lh;
+      if (x > 0 && x < 1 && y > 0 && y < 1) view.append(el('b', { textContent: i + 1, style: `left:${x * 100}%;top:${y * 100}%` }));
+    });
+  }
+  $('matchNote').textContent = `${map.name}${map.author ? ` by ${map.author}` : ''} · up to ${map.max} players`;
+  // players
+  const kinds = [['seat', 'Player seat'], ['comp', 'Seat, computer plays until taken'], ...catalog.difficulties.map((d, i) => [`ai${i}`, `Built-in computer · ${d}`])];
+  const kindOf = (p) => (p.kind === 'ai' ? `ai${p.difficulty || 0}` : p.computer ? 'comp' : 'seat');
+  const sel = (list, value, set) => el('select', { onchange: (ev) => { set(ev.target.value); drawSetup(); } }, options(list, value));
+  const rows = setup.players.map((p, i) => el('div', { className: 'pl' }, [
+    el('span', { textContent: i + 1 }),
+    sel(kinds, kindOf(p), (v) => { p.kind = v.startsWith('ai') ? 'ai' : 'seat'; p.computer = v === 'comp'; p.difficulty = v.startsWith('ai') ? +v.slice(2) : 0; }),
+    sel([[-1, 'Random'], ...catalog.sides.map((x, n) => [n, x])], p.side ?? -1, (v) => { p.side = +v; }),
+    sel([[-1, 'Random'], ...catalog.colors.map((x) => [x.index, x.name])], p.color ?? -1, (v) => { p.color = +v; }),
+    sel([[-1, 'Random'], ...map.starts.map((_, n) => [n, `Start ${n + 1}`])], (p.start ?? -1) < map.starts.length ? p.start ?? -1 : -1, (v) => { p.start = +v; }),
+    sel(TEAMS.map((x, n) => [n, x]), p.team || 0, (v) => { p.team = +v; }),
+    el('button', { textContent: '×', title: 'Remove', disabled: setup.players.length <= 2, onclick: () => { setup.players.splice(i, 1); drawSetup(); } })]));
+  $('players').replaceChildren(el('div', { className: 'pl head' }, ['', 'Who', 'Side', 'Colour', 'Start', 'Team', ''].map((x) => el('div', { textContent: x }))), ...rows);
+  $('addPlayer').disabled = setup.players.length >= map.max;
+  // options (a game mode fixes some of them)
+  const forced = catalog.forced[setup.mode] || {};
+  $('options').replaceChildren(...catalog.options.map((o) => {
+    const fixed = forced[o.id] !== undefined, v = fixed ? (o.type === 'check' ? /^(true|yes|1)$/i.test(forced[o.id]) : +forced[o.id]) : setup.options[o.id] ?? o.def;
+    if (o.type === 'check') return el('label', { className: fixed ? 'forced' : '', title: fixed ? 'Fixed by the game mode' : '' }, [el('input', { type: 'checkbox', checked: v, disabled: fixed, onchange: (ev) => { setup.options[o.id] = ev.target.checked; drawSetup(); } }), o.text]);
+    return el('label', { className: `sel${fixed ? ' forced' : ''}`, title: fixed ? 'Fixed by the game mode' : '' }, [o.text, el('select', { disabled: fixed, onchange: (ev) => { setup.options[o.id] = +ev.target.value; drawSetup(); } }, options(o.labels.map((x, n) => [n, x.replace(/^.*\\/, '').replace(/\.ini$/i, '')]), v))]);
+  }));
+  const seats = setup.players.filter((p) => p.kind !== 'ai').length;
+  $('launch').disabled = state.match.busy || !seats;
+  $('launchNote').textContent = !seats ? 'At least one player needs a seat.' : state.match.current ? 'This ends the match that is running now.' : `${seats} game${seats > 1 ? 's' : ''} will start on the host.`;
+}
+$('mapSearch').oninput = () => { mapShown = 60; drawSetup(); };
+$('mapCount').onchange = () => { setup.count = +$('mapCount').value; mapShown = 60; drawSetup(); };
+$('mapMode').onchange = () => { setup.mode = $('mapMode').value; drawSetup(); };
+$('addPlayer').onclick = () => { setup.players.push({ kind: 'seat', computer: true }); drawSetup(); };
+$('launch').onclick = () => {
+  if (state.match.current && !confirm('Start a new match? The match that is running now is closed (its checkpoints are kept).')) return;
+  send({ t: 'match', op: 'start', settings: { map: setup.map, mode: setup.mode, options: setup.options, players: setup.players } });
+  $('launchNote').textContent = 'Starting…';
+};
+$('matchPanel').addEventListener('keydown', (ev) => ev.stopPropagation()); // typing in the panel is not for the game
 
 // ---- stats ----
 setInterval(() => {

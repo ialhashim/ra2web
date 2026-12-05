@@ -474,6 +474,7 @@ function seatsFound(out) {
         const s = seats.get(n);
         if (!s) {
           const ns = new Seat(info); seats.set(n, ns); changed = true;
+          if (matches.current?.loaded !== null && matches.current && matches.seatPlan(+n)?.computer && owners[n]) { delete owners[n]; saveOwners(); } // the computer had this seat at the checkpoint: it starts with it, a person takes over from there
           const owner = owners[n]; // give the seat back to whoever was playing it
           if (owner && ![...seats.values()].some((o) => o.controller === owner)) { ns.controller = owner; ns.autoAI = true; if (!connected(owner) && !releaseTimers.has(owner)) holdSeatFor(owner, 90_000); }
           if (matches.seatPlan(+n)?.computer && !ns.controller) { ns.autoAI = true; ns.aiNow = true; } // set up as a computer seat
@@ -512,6 +513,8 @@ const GAME_DIR = process.env.RA2WEB_GAME_DIR || 'C:\\Program Files (x86)\\Steam\
 const matches = createMatches({
   root: ROOT, gameDir: GAME_DIR, onChange: () => broadcastState(),
   // pause: every game of the match is frozen at the same instant (and released the same way), so none of them misses the others
+  aiSeats: () => [...seats.values()].filter((s) => s.ai).map((s) => +s.info.seat),
+  save: async () => { const s = [...seats.values()].find((x) => !x.over && x.ai !== true); /* the game only takes orders from a house a person plays */ if (!s) return false; const r = await askInjector({ t: 'save', hwnd: s.info.hwnd }); return !!r.ok; },
   freeze: async (on) => { const pids = [...seats.values()].map((s) => s.info.pid); if (!pids.length) return false; const r = await askInjector({ t: 'freeze', pids, on }); return !!r.ok; },
 });
 async function matchCommand(c, e) {
@@ -524,6 +527,7 @@ async function matchCommand(c, e) {
     }
     else if (e.op === 'stop') { console.log(`${c.name} ends the match`); await matches.stop(); }
     else if (e.op === 'pause' || e.op === 'resume') await matches.pause(e.op === 'pause');
+    else if (e.op === 'save') await matches.saveNow();
     else if (e.op === 'rollback') { console.log(`${c.name} goes back to a checkpoint`); await matches.rollback(String(e.match || ''), Number(e.index)); }
     else return;
     tell({ ok: true });

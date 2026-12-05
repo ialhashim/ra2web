@@ -14,6 +14,7 @@ const SPEEDS = ['Fastest (no cap)', 'Faster (60 FPS)', 'Fast (30 FPS)', 'Medium 
 const SPEED_FPS = [60, 60, 30, 20, 15, 12, 10];
 const ALLY = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'];
 const DIFFICULTY = ['Hard', 'Medium', 'Easy']; // spawn.ini HouseHandicaps: 0 is the hardest
+const SAVE_EVERY = 60000;
 const KEEP_CHECKPOINTS = 10, KEEP_MATCHES = 6, KEEP_OLD = 2; // a finished match keeps only its last two checkpoints
 
 // ---- ini files (the game's are Latin-1; order of sections and keys is kept) ----
@@ -46,7 +47,7 @@ function setIniValue(lines, section, key, value) {
   return out;
 }
 
-export function createMatches({ root, gameDir, log = console.log, onChange = () => {}, freeze = async () => false, basePort = 51234, width = 1280, height = 720 }) {
+export function createMatches({ root, gameDir, log = console.log, onChange = () => {}, freeze = async () => false, save = async () => false, aiSeats = () => [], basePort = 51234, width = 1280, height = 720 }) {
   const SEATS = path.join(root, '.seats'), SAVES = path.join(root, '.checkpoints');
   const game = (...p) => path.join(gameDir, ...p);
   const seatDir = (n) => path.join(SEATS, `seat${n}`);
@@ -255,7 +256,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
   function listCheckpoints(id) {
     const dir = matchDir(id), out = [];
     let names = []; try { names = fs.readdirSync(dir); } catch {}
-    for (const f of names) { const m = /^cp(\d+)$/.exec(f); const meta = m && readJson(path.join(dir, f, 'meta.json')); if (meta) out.push({ index: +m[1], at: meta.at, minutes: meta.minutes }); }
+    for (const f of names) { const m = /^cp(\d+)$/.exec(f); const meta = m && readJson(path.join(dir, f, 'meta.json')); if (meta) out.push({ index: +m[1], at: meta.at, minutes: meta.minutes, ai: meta.ai || [] }); }
     return out.sort((a, b) => a.index - b.index);
   }
   function recentMatches() {
@@ -287,7 +288,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
       try {
         fs.mkdirSync(dst, { recursive: true });
         files.forEach((src, i) => fs.copyFileSync(src, path.join(dst, `seat${i + 1}.NET`)));
-        fs.writeFileSync(path.join(dst, 'meta.json'), JSON.stringify({ at: Date.now(), minutes: Math.round((current.minutes0 + (Date.now() - current.started - current.pausedMs) / 60000) * 10) / 10 }));
+        fs.writeFileSync(path.join(dst, 'meta.json'), JSON.stringify({ ai: aiSeats(), at: Date.now(), minutes: Math.round((current.minutes0 + (Date.now() - current.started - current.pausedMs) / 60000) * 10) / 10 }));
         changed = true;
       } catch (e) { log(`checkpoint ${k}: ${e.message}`); fs.rmSync(dst, { recursive: true, force: true }); continue; }
       // the seat folders keep only their newest save, or an hour of play fills the disk
@@ -300,6 +301,15 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     }
   }
   setInterval(collect, 3000).unref?.();
+  // A match that was loaded from a checkpoint no longer saves by itself (the game only plans its timed
+  // saves when a match starts fresh), so from then on the host asks for a save every minute of play.
+  async function saveNow() {
+    if (!current || busy || current.paused) throw new Error('No match is running.');
+    if (Date.now() - current.started < 20000) throw new Error('The match is still starting.');
+    current.asked = Date.now();
+    if (!(await save())) throw new Error('The game did not take the save.');
+  }
+  setInterval(() => { if (current && !busy && !current.paused && current.loaded !== null && Date.now() - current.asked >= SAVE_EVERY) saveNow().catch(() => {}); }, 2000).unref?.();
 
   // ---- start, roll back, stop, pause ----
   async function run(pl, load) { // load: { index, minutes } of a checkpoint, or nothing for a new match
@@ -321,7 +331,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
         fs.writeFileSync(path.join(dir, 'spawn.ini'), files.spawns[n - 1], 'latin1');
         fs.writeFileSync(path.join(dir, 'spawnmap.ini'), files.mapText, 'latin1');
       }
-      current = { plan: pl, started: Date.now(), paused: false, pausedAt: 0, pausedMs: 0, base: load ? load.index : -1, minutes0: load ? load.minutes || 0 : 0, loaded: load ? load.index : null };
+      current = { plan: pl, started: Date.now(), asked: Date.now(), ai: load ? load.ai || [] : null, paused: false, pausedAt: 0, pausedMs: 0, base: load ? load.index : -1, minutes0: load ? load.minutes || 0 : 0, loaded: load ? load.index : null };
       for (let n = 1; n <= pl.seats; n++) launch(n);
       log(load ? `match ${pl.id}: back to checkpoint ${load.index} (${pl.mapName}, ${pl.seats} seats)` : `match ${pl.id}: ${pl.mapName}, ${pl.mode}, ${pl.seats} seats + ${pl.players.length - pl.seats} built-in computer players`);
       prune();
@@ -344,7 +354,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     if (!(await freeze(on))) throw new Error(on ? 'The games could not be paused.' : 'The games could not be resumed.');
     if (!current) return;
     current.paused = on;
-    if (on) current.pausedAt = Date.now(); else current.pausedMs += Date.now() - current.pausedAt;
+    if (on) current.pausedAt = Date.now(); else { current.pausedMs += Date.now() - current.pausedAt; current.asked += Date.now() - current.pausedAt; }
     log(on ? 'match paused' : 'match resumed');
     onChange();
   }
@@ -357,6 +367,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
       slots: current.plan.players.map((p) => ({ kind: p.kind, computer: p.computer, side: p.side, color: p.color, start: p.start, team: p.team, difficulty: p.difficulty })) };
     return { busy, current: cur, recent: recentMatches() };
   }
-  const seatPlan = (n) => (current && current.plan.players[n - 1]) || null;
-  return { publicCatalog, previewFile, start, stop, rollback, pause, state, seatPlan, gamesGone, get current() { return current; }, get busy() { return busy; } };
+  // how a seat starts: as set up, or after a checkpoint the way it was when the checkpoint was made (the computer played it or not)
+  const seatPlan = (n) => (current && current.plan.players[n - 1] && (current.ai ? { ...current.plan.players[n - 1], computer: current.ai.includes(n) } : current.plan.players[n - 1])) || null;
+  return { publicCatalog, previewFile, start, stop, rollback, pause, saveNow, state, seatPlan, gamesGone, get current() { return current; }, get busy() { return busy; } };
 }

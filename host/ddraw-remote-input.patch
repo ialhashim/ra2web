@@ -1,8 +1,41 @@
+diff --git a/inc/hook.h b/inc/hook.h
+index 23de636..57c0ea7 100644
+--- a/inc/hook.h
++++ b/inc/hook.h
+@@ -84,6 +84,7 @@ typedef BOOL(WINAPI* GETDISKFREESPACEAPROC)(LPCSTR, LPDWORD, LPDWORD, LPDWORD, L
+ typedef DWORD(WINAPI* GETVERSIONPROC)(void);
+ typedef BOOL(WINAPI* GETVERSIONEXAPROC)(LPOSVERSIONINFOA);
+ typedef HRESULT(WINAPI* COCREATEINSTANCEPROC)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
++typedef HRESULT(WINAPI* STGCREATEDOCFILEPROC)(const WCHAR*, DWORD, DWORD, void**);
+ typedef MCIERROR(WINAPI* MCISENDCOMMANDAPROC)(MCIDEVICEID, UINT, DWORD_PTR, DWORD_PTR);
+ typedef LPTOP_LEVEL_EXCEPTION_FILTER(WINAPI* SETUNHANDLEDEXCEPTIONFILTERPROC)(LPTOP_LEVEL_EXCEPTION_FILTER);
+ 
+@@ -146,6 +147,7 @@ extern GETDISKFREESPACEAPROC real_GetDiskFreeSpaceA;
+ extern GETVERSIONPROC real_GetVersion;
+ extern GETVERSIONEXAPROC real_GetVersionExA;
+ extern COCREATEINSTANCEPROC real_CoCreateInstance;
++extern STGCREATEDOCFILEPROC real_StgCreateDocfile;
+ extern MCISENDCOMMANDAPROC real_mciSendCommandA;
+ extern SETUNHANDLEDEXCEPTIONFILTERPROC real_SetUnhandledExceptionFilter;
+ extern AVISTREAMGETFRAMEOPENPROC real_AVIStreamGetFrameOpen;
+diff --git a/inc/winapi_hooks.h b/inc/winapi_hooks.h
+index ad44c7e..6e43e07 100644
+--- a/inc/winapi_hooks.h
++++ b/inc/winapi_hooks.h
+@@ -92,6 +92,8 @@ HWND WINAPI fake_CreateWindowExA(
+ HRESULT WINAPI fake_CoCreateInstance(
+     REFCLSID rclsid, LPUNKNOWN pUnkOuter, DWORD dwClsContext, REFIID riid, LPVOID* ppv);
+ 
++HRESULT WINAPI fake_StgCreateDocfile(const WCHAR* name, DWORD mode, DWORD reserved, void** storage);
++
+ MCIERROR WINAPI fake_mciSendCommandA(MCIDEVICEID IDDevice, UINT uMsg, DWORD_PTR fdwCommand, DWORD_PTR dwParam);
+ 
+ LPTOP_LEVEL_EXCEPTION_FILTER WINAPI fake_SetUnhandledExceptionFilter(
 diff --git a/inc/wndproc.h b/inc/wndproc.h
-index 4af4f7e..04106f0 100644
+index 4af4f7e..d98750c 100644
 --- a/inc/wndproc.h
 +++ b/inc/wndproc.h
-@@ -11,6 +11,19 @@
+@@ -11,6 +11,20 @@
  #define WM_TOGGLE_MAXIMIZE WM_APP+118
  #define WM_RESTORE_STYLE WM_APP+119
  
@@ -17,6 +50,7 @@ index 4af4f7e..04106f0 100644
 +   frame, so the match stays in sync. */
 +#define WM_REMOTE_AI (WM_APP+0x52B)
 +void remote_ai_tick(void);
++void remote_save_begin(void);
 +extern BYTE g_remote_keys[256];
 +
  #define IDT_TIMER_LEAVE_BNET 541287654
@@ -44,7 +78,7 @@ index 8832177..d6dbde0 100644
          {
              cfg_load();
 diff --git a/src/hook.c b/src/hook.c
-index 29846c7..65e6e41 100644
+index 29846c7..e73e5d7 100644
 --- a/src/hook.c
 +++ b/src/hook.c
 @@ -17,6 +17,109 @@
@@ -157,7 +191,23 @@ index 29846c7..65e6e41 100644
  GETCURSORPOSPROC real_GetCursorPos = GetCursorPos;
  CLIPCURSORPROC real_ClipCursor = ClipCursor;
  SHOWCURSORPROC real_ShowCursor = ShowCursor;
-@@ -705,6 +808,11 @@ void hook_init()
+@@ -73,6 +176,7 @@ GETDISKFREESPACEAPROC real_GetDiskFreeSpaceA = GetDiskFreeSpaceA;
+ GETVERSIONPROC real_GetVersion = GetVersion;
+ GETVERSIONEXAPROC real_GetVersionExA = GetVersionExA;
+ COCREATEINSTANCEPROC real_CoCreateInstance = CoCreateInstance;
++STGCREATEDOCFILEPROC real_StgCreateDocfile = (STGCREATEDOCFILEPROC)StgCreateDocfile;
+ MCISENDCOMMANDAPROC real_mciSendCommandA = mciSendCommandA;
+ SETUNHANDLEDEXCEPTIONFILTERPROC real_SetUnhandledExceptionFilter = SetUnhandledExceptionFilter;
+ AVISTREAMGETFRAMEOPENPROC real_AVIStreamGetFrameOpen = AVIStreamGetFrameOpen;
+@@ -137,6 +241,7 @@ HOOKLIST g_hook_hooklist[] =
+         "ole32.dll",
+         {
+             { "CoCreateInstance", (PROC)fake_CoCreateInstance, (PROC*)&real_CoCreateInstance, HOOK_SKIP_2 },
++            { "StgCreateDocfile", (PROC)fake_StgCreateDocfile, (PROC*)&real_StgCreateDocfile, 0 },
+             { "", NULL, NULL, 0 }
+         }
+     },
+@@ -705,6 +810,11 @@ void hook_init()
          }
  #endif
  
@@ -190,7 +240,7 @@ index 46aca13..598ec26 100644
          return;
  
 diff --git a/src/winapi_hooks.c b/src/winapi_hooks.c
-index 33655c1..ff07d0d 100644
+index 33655c1..5364e49 100644
 --- a/src/winapi_hooks.c
 +++ b/src/winapi_hooks.c
 @@ -30,6 +30,17 @@ BOOL WINAPI fake_GetCursorPos(LPPOINT lpPoint)
@@ -241,11 +291,27 @@ index 33655c1..ff07d0d 100644
      if (g_config.windowed && g_ddraw.ref && g_ddraw.hwnd && !util_in_foreground())
      {
          return 0;
+@@ -2265,6 +2285,15 @@ HWND WINAPI fake_CreateWindowExA(
+     return hwnd;
+ }
+ 
++/* ra2web: the game is about to write a save file (see remote_save_begin in wndproc.c) */
++HRESULT WINAPI fake_StgCreateDocfile(const WCHAR* name, DWORD mode, DWORD reserved, void** storage)
++{
++    if (g_remote_input)
++        remote_save_begin();
++
++    return real_StgCreateDocfile(name, mode, reserved, storage);
++}
++
+ HRESULT WINAPI fake_CoCreateInstance(REFCLSID rclsid, LPUNKNOWN pUnkOuter, DWORD dwClsContext, REFIID riid, LPVOID* ppv)
+ {
+     if (rclsid && riid)
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..903a53c 100644
+index 3555058..5de6bdd 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,644 @@
+@@ -16,8 +16,711 @@
  #include "versionhelpers.h"
  
  
@@ -753,8 +819,52 @@ index 3555058..903a53c 100644
 +    if (t) CloseHandle(t);
 +}
 +
++/* ra2web: a save is written as if people played every seat. A match loaded from a save only
++   reconnects the houses the save marks as played by a person, so a save made while the computer
++   stands in for a seat would leave that seat out for good. While the file is written (no game
++   logic runs then) the houses we switched get their own values back; the next look at the message
++   queue, still before the next frame, hands them to the computer again. Every game of the match
++   saves on the same frame and does the same, so they stay in step. After loading, the host lets
++   the computer take such a seat again. */
++static DWORD g_save_swapped;
++static void remote_ai_swap(int idx)
++{
++    DWORD* hv = YR_HOUSES;
++    if (idx >= (int)hv[4]) return;
++    BYTE* h = ((BYTE**)hv[1])[idx];
++    if (!h || IsBadWritePtr(h, 0x5800)) return;
++#define SWAP_BYTES(a, b, n) { BYTE t_[0x60]; memcpy(t_, (a), (n)); memcpy((a), (b), (n)); memcpy((b), t_, (n)); }
++    h[H_HUMAN] ^= 1;
++    SWAP_BYTES(h + H_INCONTROL, &g_ai_was[idx].incontrol, 1);
++    SWAP_BYTES(h + H_PRODUCTION, &g_ai_was[idx].production, 1);
++    SWAP_BYTES(h + H_AUTOCREATE, &g_ai_was[idx].autocreate, 1);
++    SWAP_BYTES(h + H_IQ, &g_ai_was[idx].iq, 4);
++    SWAP_BYTES(h + H_IQ2, &g_ai_was[idx].iq2, 4);
++    SWAP_BYTES(h + 0x184, g_ai_was[idx].handicap, sizeof(g_ai_was[idx].handicap));
++    SWAP_BYTES(h + 0x5798, g_ai_was[idx].team_delay, sizeof(g_ai_was[idx].team_delay));
++#undef SWAP_BYTES
++}
++
++void remote_save_begin(void)
++{
++    if (g_save_swapped || !yr_build_ok()) return;
++    DWORD* hv = YR_HOUSES;
++    for (int i = 0; i < 32 && i < (int)hv[4]; i++)
++    {
++        BYTE* h = ((BYTE**)hv[1])[i];
++        if (!g_ai_was[i].saved || !h || IsBadWritePtr(h, 0x5800) || h[H_HUMAN]) continue;
++        remote_ai_swap(i);
++        g_save_swapped |= 1u << i;
++    }
++}
++
 +void remote_ai_tick(void)
 +{
++    if (g_save_swapped)
++    {
++        for (int i = 0; i < 32; i++) if (g_save_swapped & (1u << i)) remote_ai_swap(i);
++        g_save_swapped = 0;
++    }
 +    remote_video_start();
 +    remote_dump_tick(YR_FRAME);
 +    int frame = YR_FRAME;
@@ -856,6 +966,24 @@ index 3555058..903a53c 100644
 +    if (frame != last_frame) { last_frame = frame; SetPropA(hWnd, "ra2web.cur", (HANDLE)(ULONG_PTR)frame); }
 +}
 +
++/* ra2web: save the match now. This queues the game's own "save game" order as this game's player;
++   like every order it reaches all games of the match and they carry it out on the same frame, so
++   each of them writes its save of the same moment. (The spawner's timed saves stop once a match
++   was loaded from a save, so the host asks for them this way.) */
++static void remote_save(void)
++{
++    if (!yr_build_ok()) return;
++    BYTE* me = *(BYTE**)0xA83D4C;      /* HouseClass::CurrentPlayer */
++    int* q = (int*)0xA802C8;           /* EventClass::OutList: count, head, tail, 128 orders of 111 bytes, 128 times */
++    if (!me || IsBadReadPtr(me, 0x34) || q[0] >= 128) return;
++    BYTE ev[128] = { 0 };
++    ((void* (__fastcall*)(void*, void*, int, int))0x4C66C0)(ev, NULL, *(int*)(me + 0x30), 0x1D); /* EventClass(house, SaveGame) */
++    memcpy((BYTE*)(q + 3) + q[2] * 111, ev, 111);
++    ((int*)((BYTE*)(q + 3) + 128 * 111))[q[2]] = (int)timeGetTime();
++    q[2] = (q[2] + 1) & 127;
++    q[0]++;
++}
++
  LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
  {
 +    if (g_remote_input)
@@ -863,6 +991,11 @@ index 3555058..903a53c 100644
 +        remote_cursor_tick(hWnd);
 +        if (uMsg == WM_TIMER && wParam == REMOTE_CURSOR_TIMER) return 0;
 +
++        if (uMsg == WM_REMOTE_AI && (lParam & 0x200))
++        {
++            remote_save();
++            return 0;
++        }
 +        if (uMsg == WM_REMOTE_AI)
 +        {
 +            if (yr_build_ok() && g_ai_todo_n < 8)
@@ -890,7 +1023,7 @@ index 3555058..903a53c 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1519,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1586,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -899,7 +1032,7 @@ index 3555058..903a53c 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1563,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1630,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -908,7 +1041,7 @@ index 3555058..903a53c 100644
          {
              return 0;
          }
-@@ -981,7 +1617,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1684,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {
