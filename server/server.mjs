@@ -509,7 +509,7 @@ function stateMsg() {
   const people = [...new Map([...clients].map((c) => [c.identity, { id: pub(c.identity), name: c.name }])).values()];
   return JSON.stringify({ t: 'state', now: Date.now(), people, match: matches.state(), invite: publicUrl ? `${publicUrl}/?code=${session.code}` : '', seats: [...seats.values()].sort((a, b) => a.info.seat - b.info.seat).map((s) => ({
     seat: s.info.seat, w: s.info.w, h: s.info.h, started: s.info.started, controller: pub(s.controller), controllerName: names.get(s.controller) || null, watchers: s.watchers().length,
-    ai: s.ai === true, auto: s.autoAI, aiOff: s.aiOff, away: !!s.controller && !connected(s.controller) })) });
+    ai: s.ai === true, defeated: !!s.defeated, auto: s.autoAI, aiOff: s.aiOff, away: !!s.controller && !connected(s.controller) })) });
 }
 function broadcastState() { const m = stateMsg(); for (const c of clients) if (c.ws.readyState === 1) c.ws.send(m); }
 
@@ -557,6 +557,11 @@ setInterval(async () => {
     if (beaten.match !== cur) beaten = { match: cur, count: 0, due: false }; // a new match, or one started again from a checkpoint
     const r = await askInjector({ t: 'houses', hwnd: all[0].info.hwnd });
     if (!r.ok || matches.current !== cur) return;
+    for (const s of all) { // which seat is out of the match: for "no peeking", and shown in the browser
+      if (s.house === undefined) { const p = await askInjector({ t: 'probe', hwnd: s.info.hwnd }); if (p.ok) s.house = p.house; }
+      const out = !!r.houses.find((h) => h.i === s.house)?.defeated;
+      if (out !== !!s.defeated) { s.defeated = out; enforcePeek(); broadcastState(); }
+    }
     const count = r.houses.filter((h) => h.defeated).length;
     if (count > beaten.count) beaten.due = true; // someone was defeated since the last look
     beaten.count = count;
@@ -576,6 +581,27 @@ setInterval(async () => {
   } finally { closingOut = false; }
 }, 3000);
 
+// "No peeking": while it is on, a person with a seat sees only that seat and those of their team,
+// until their own player is defeated or the match is over. People without a seat watch what they like.
+function mayWatch(identity, seat) {
+  const cur = matches.current;
+  if (!cur?.plan.noPeek) return true;
+  const n = Object.keys(owners).find((k) => owners[k] === identity);
+  const mine = [...seats.values()].find((s) => s.controller === identity) || (n && seats.get(n));
+  if (!mine || mine.over || mine.defeated || String(mine.info.seat) === String(seat)) return true;
+  const a = cur.plan.players[+mine.info.seat - 1]?.team, b = cur.plan.players[+seat - 1]?.team;
+  return !!a && a === b;
+}
+function enforcePeek() { // whoever is watching a seat they may not see goes back to their own
+  for (const c of clients) {
+    if (!c.watch || mayWatch(c.identity, c.watch)) continue;
+    const prev = seats.get(c.watch), own = [...seats.values()].find((s) => s.controller === c.identity);
+    c.watch = own ? own.info.seat : null;
+    prev?.syncVideo();
+    if (own) { own.syncVideo(); own.sendGop(c); c.fast.send(curMsg(own)); }
+  }
+}
+
 async function matchCommand(c, e) {
   const tell = (o) => { if (c.ws.readyState === 1) c.ws.send(JSON.stringify({ t: 'matchResult', op: e.op, ...o })); };
   try {
@@ -588,7 +614,8 @@ async function matchCommand(c, e) {
     else if (e.op === 'pause' || e.op === 'resume') await matches.pause(e.op === 'pause');
     else if (e.op === 'save') await matches.saveNow();
     else if (e.op === 'set') { console.log(`${c.name} changes a match setting`); await matches.setLive(String(e.id), e.value); }
-    else if (e.op === 'size') matches.setSize(Number(e.seat), Number(e.w), Number(e.h));
+    else if (e.op === 'size') { console.log(`${c.name} changes the picture size of seat ${Number(e.seat)}`); await matches.resize(Number(e.seat), Number(e.w), Number(e.h)); }
+    else if (e.op === 'peek') { console.log(`${c.name} turns no peeking ${e.on ? 'on' : 'off'}`); matches.setPeek(!!e.on); enforcePeek(); }
     else if (e.op === 'rollback') { console.log(`${c.name} goes back to a checkpoint`); await matches.rollback(String(e.match || ''), Number(e.index)); }
     else return;
     tell({ ok: true });
@@ -734,7 +761,7 @@ wss.on('connection', (ws, req) => {
       case 'match': return void matchCommand(c, e);
       case 'pref': return setPref(c.name, String(e.k), e.v);
       case 'watch': {
-        const prev = seats.get(c.watch), next = seats.get(String(e.seat));
+        const prev = seats.get(c.watch), next = mayWatch(identity, String(e.seat)) ? seats.get(String(e.seat)) : [...seats.values()].find((s) => s.controller === identity);
         c.watch = next ? next.info.seat : null;
         if (QUALITIES.includes(e.q)) c.q = e.q;
         prev?.syncVideo();

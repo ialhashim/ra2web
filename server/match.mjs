@@ -135,7 +135,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     const players = (Array.isArray(q.players) ? q.players : []).slice(0, 8).map((p) => ({
       kind: p?.kind === 'ai' ? 'ai' : 'seat', computer: !!p?.computer, side: Number.isInteger(p?.side) ? p.side : -1, color: Number.isInteger(p?.color) ? p.color : -1,
       start: Number.isInteger(p?.start) ? p.start : -1, team: Number.isInteger(p?.team) && p.team >= 1 && p.team <= 4 ? p.team : 0, difficulty: [0, 1, 2].includes(p?.difficulty) ? p.difficulty : 0 }));
-    const asked = { map: map.id, mode, options: {}, players: players.map((p) => ({ ...p })) }; // as it was chosen ("random" still random), for the next setup
+    const asked = { map: map.id, mode, noPeek: !!q.noPeek, options: {}, players: players.map((p) => ({ ...p })) }; // as it was chosen ("random" still random), for the next setup
     const seats = players.filter((p) => p.kind === 'seat');
     if (!seats.length) throw new Error('A match needs at least one seat.');
     if (players.length < 2) throw new Error('A match needs at least two players.');
@@ -158,7 +158,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
       options[o.id] = o.type === 'check' ? (typeof v === 'boolean' ? v : o.def) : (Number.isInteger(v) && v >= 0 && v < o.items.length ? v : o.def);
       if (forced === undefined && q.options?.[o.id] !== undefined) asked.options[o.id] = options[o.id];
     }
-    return { id: String(Math.floor(Math.random() * 2e9) + 1), map: map.id, mapName: map.name, mode, players: ordered, seats: seats.length, options, asked, live: {}, created: Date.now() };
+    return { id: String(Math.floor(Math.random() * 2e9) + 1), map: map.id, mapName: map.name, mode, players: ordered, seats: seats.length, options, asked, live: {}, noPeek: !!q.noPeek, created: Date.now() };
   }
 
   // ---- files of a plan ----
@@ -432,6 +432,29 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     log(`match setting ${key} = ${num}`);
     onChange();
   }
+  // "No peeking": a player only watches their own seat and their team's (the host enforces it, see server.mjs)
+  function setPeek(on) {
+    if (!current) throw new Error('No match is running.');
+    current.plan.noPeek = !!on;
+    fs.writeFileSync(path.join(matchDir(current.plan.id), 'match.json'), JSON.stringify(current.plan));
+    onChange();
+  }
+  // A game takes its picture size when it starts. So a new size for a seat of the running match is put
+  // in place by saving the match now and starting every game again from that save.
+  async function resize(seat, w, h) {
+    setSize(seat, w, h);
+    if (!current || seat > current.plan.seats) return;
+    const pl = current.plan;
+    if (current.waiting) return run(pl); // still at the start, nothing played yet: simply start again
+    if (current.paused) throw new Error('The size is kept. Resume the match and pick it again to put it in place.');
+    const before = Math.max(-1, ...listCheckpoints(pl.id).map((c) => c.index));
+    let cp = null;
+    try { await saveNow(); } catch (e) { throw new Error(`The size is kept for the next start from a checkpoint. (${e.message})`); }
+    for (let i = 0; i < 50 && !cp; i++) { await new Promise((r) => setTimeout(r, 500)); cp = listCheckpoints(pl.id).find((c) => c.index > before); }
+    if (!cp || current?.plan !== pl) throw new Error('The size is kept for the next start from a checkpoint. (The match could not be saved just now.)');
+    log(`seat${seat}: picture ${w}x${h}, starting again from a fresh checkpoint`);
+    await run(pl, cp);
+  }
   function setSize(seat, w, h) {
     if (!SIZES.some(([a, b]) => a === w && b === h) || !Number.isInteger(seat) || seat < 1 || seat > 8) throw new Error('No such picture size.');
     sizes[seat] = [w, h];
@@ -444,7 +467,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
 
   function state() {
     const cur = current && { id: current.plan.id, mapName: current.plan.mapName, mode: current.plan.mode, seats: current.plan.seats, players: current.plan.players.length,
-      started: current.started, paused: current.paused, waiting: !!current.waiting, loaded: current.loaded,
+      started: current.started, paused: current.paused, waiting: !!current.waiting, noPeek: !!current.plan.noPeek, loaded: current.loaded,
       options: Object.fromEntries(liveOptions().map((o) => [o.id, current.plan.options[o.id]])), aiLevel: current.plan.live?.aiLevel ?? 0,
       slots: current.plan.players.map((p) => ({ kind: p.kind, computer: p.computer, side: p.side, color: p.color, start: p.start, team: p.team, difficulty: p.difficulty })) };
     return { busy, current: cur, recent: recentMatches(), sizes: Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, sizeOf(n)])) };
@@ -452,5 +475,5 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
   // how a seat starts: as set up, or after a checkpoint the way it was when the checkpoint was made (the computer played it or not)
   const seatPlan = (n) => (current && current.plan.players[n - 1] && (current.ai ? { ...current.plan.players[n - 1], computer: current.ai.includes(n) } : current.plan.players[n - 1])) || null;
   const minutes = () => (current ? current.minutes0 + (Date.now() - current.started - current.pausedMs - (current.paused ? Date.now() - current.pausedAt : 0)) / 60000 : 0); // of play, pauses left out
-  return { minutes, publicCatalog, previewFile, start, stop, rollback, pause, saveNow, setLive, setSize, state, seatPlan, gamesGone, get current() { return current; }, get busy() { return busy; } };
+  return { minutes, publicCatalog, previewFile, start, stop, rollback, pause, saveNow, setLive, setSize, setPeek, resize, state, seatPlan, gamesGone, get current() { return current; }, get busy() { return busy; } };
 }
