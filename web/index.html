@@ -30,7 +30,7 @@
   .rb:hover { background: var(--panel2); color: var(--text); }
   .rb.on { background: #173a5e; color: #cfe5ff; border-color: #2c5f93; }
   .rb.live { background: #17402a; color: #c9f3da; border-color: #2c7a4d; }
-  .rb.off { color: var(--bad); }
+  .rb.off { color: var(--bad); } #stp { color: var(--bad); }
   .rb:disabled { opacity: .35; cursor: default; }
   .rb[data-tip]:hover::after { content: attr(data-tip); position: fixed; left: 62px; transform: translateY(0); background: #000d; border: 1px solid var(--line); padding: 4px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap; color: var(--text); pointer-events: none; z-index: 20; }
   .seat { font-weight: 700; font-size: 15px; }
@@ -147,6 +147,7 @@
   <nav id="rail">
     <button class="rb" id="mat" data-tip="Match: set up, settings, checkpoints"></button>
     <button class="rb" id="pau" data-tip="Pause the match for everyone" style="display:none"></button>
+    <button class="rb" id="stp" data-tip="Stop the game: closes every game on the host" style="display:none"></button>
     <div class="sep"></div>
     <div id="seats" style="display:contents"></div>
     <button class="rb" id="ctl" data-tip="Take control of this seat"></button>
@@ -220,11 +221,11 @@ const IC = {
   ppl: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2 20a7 7 0 0 1 14 0M16.5 4.3a3.5 3.5 0 0 1 0 6.4M18.5 14.5A6 6 0 0 1 22 20',
   fs: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', cfg: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
   inv: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
-  mat: 'M4 5h16v14H4zM4 10h16M9 5v14', pau: 'M8 5v14M16 5v14', play: 'M7 5l12 7-12 7z',
+  mat: 'M4 5h16v14H4zM4 10h16M9 5v14', pau: 'M8 5v14M16 5v14', stp: 'M6 6h12v12H6z', play: 'M7 5l12 7-12 7z',
   rmb: 'M12 3a6 6 0 0 0-6 6v6a6 6 0 0 0 12 0V9a6 6 0 0 0-6-6zM12 3v7h6',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24"><path d="${IC[name]}"/></svg>`;
-for (const id of ['ctl', 'snd', 'mic', 'cam', 'ppl', 'inv', 'fs', 'cfg', 'rmb', 'mat', 'pau']) $(id).innerHTML = icon(id);
+for (const id of ['ctl', 'snd', 'mic', 'cam', 'ppl', 'inv', 'fs', 'cfg', 'rmb', 'mat', 'pau', 'stp']) $(id).innerHTML = icon(id);
 
 // ---- remembered per browser: name, code, player id, preferences ----
 // The host keeps a copy of the preferences by name (PREFS): the public link is a new address every
@@ -773,6 +774,8 @@ $('mat').onclick = () => ($('matchPanel').classList.contains('open') ? $('matchP
 $('matchClose').onclick = () => { $('matchPanel').classList.remove('open'); game.focus(); };
 $('tabNow').onclick = () => showTab('now'); $('tabNew').onclick = () => showTab('new');
 $('pau').onclick = () => send({ t: 'match', op: state.match.current?.paused ? 'resume' : 'pause' });
+// stop: closes every game running on the host, also one that was not set up here
+$('stp').onclick = () => { if (confirm('Stop the game for everyone? Every game on the host is closed. Checkpoints of the match are kept.')) send({ t: 'match', op: 'stop' }); };
 
 // What can change while the match runs. Game settings take effect in every game at once; the picture
 // size of a seat is taken by its game when it starts, so it needs a start from a checkpoint.
@@ -804,6 +807,7 @@ function liveSettings(cur, m) {
 function renderMatch() {
   const m = state.match, cur = m.current;
   $('pau').style.display = cur && state.seats.length ? '' : 'none';
+  $('stp').style.display = (cur || state.seats.length) && !m.busy ? '' : 'none';
   $('pau').innerHTML = icon(cur?.paused ? 'play' : 'pau'); $('pau').classList.toggle('live', !!cur?.paused);
   $('pau').dataset.tip = cur?.paused ? 'Resume the match' : 'Pause the match for everyone';
   if (!$('matchPanel').classList.contains('open') || $('paneNow').style.display === 'none') return;
