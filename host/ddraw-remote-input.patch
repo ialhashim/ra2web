@@ -242,10 +242,10 @@ index 33655c1..ff07d0d 100644
      {
          return 0;
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..92f0722 100644
+index 3555058..7c30ec5 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,422 @@
+@@ -16,8 +16,431 @@
  #include "versionhelpers.h"
  
  
@@ -440,8 +440,11 @@ index 3555058..92f0722 100644
 +           disbanded when a person took the house back - count as "free to be recruited". The
 +           computer then believes its new teams are already staffed and builds nothing for them, but
 +           these teams do not recruit, so they wait forever and block every other attack plan.
-+           Take the free units off that list: they stay where they are and defend, and the computer
-+           builds its teams from scratch, as it does in a match it played from the start. */
++           Take the free units off that list, so the computer builds its teams from scratch, as it
++           does in a match it played from the start. The free units that are armed and standing
++           guard are sent to hunt the enemy instead of idling in the base for the rest of the match;
++           harvesters, units on the move or in a fight, passengers, unarmed units and aircraft are
++           left alone. */
 +        DWORD* tv = (DWORD*)0xA8EC78; /* TechnoClass::Array */
 +        for (int t = 0; t < (int)tv[4]; t++)
 +        {
@@ -450,7 +453,13 @@ index 3555058..92f0722 100644
 +            DWORD kind = *(DWORD*)unit; /* infantry, vehicle or aircraft: the kinds that can be in a team */
 +            if (kind != 0x7EB058 && kind != 0x7F5C70 && kind != 0x7E22A4) continue;
 +            if (*(void**)(unit + 0x5D4)) continue; /* FootClass::Team */
-+            unit[0x420] = 0; unit[0x421] = 0;      /* TechnoClass::RecruitableA, RecruitableB */
++            unit[0x421] = 0; unit[0x422] = 0;      /* TechnoClass::RecruitableA, RecruitableB */
++
++            int mission = *(int*)(unit + 0xAC);    /* MissionClass::CurrentMission: 5 guard, 11 area guard */
++            if (kind == 0x7E22A4 || unit[0x81] /* InLimbo */ || (mission != 5 && mission != 11)) continue;
++            BYTE* type = *(BYTE**)(unit + (kind == 0x7EB058 ? 0x6C0 : 0x6C4));
++            if (!type || IsBadReadPtr(type + 0x898, 4) || !*(void**)(type + 0x898)) continue; /* TechnoTypeClass: primary weapon */
++            ((BYTE(__fastcall*)(void*, void*, int, int))(*(void***)unit)[0x1E8 / 4])(unit, NULL, 15, 0); /* QueueMission(Hunt) */
 +        }
 +
 +        /* A house a person has played has no base plan (the list of buildings the computer works
@@ -668,7 +677,7 @@ index 3555058..92f0722 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1297,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1306,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -677,7 +686,7 @@ index 3555058..92f0722 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1341,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1350,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -686,7 +695,7 @@ index 3555058..92f0722 100644
          {
              return 0;
          }
-@@ -981,7 +1395,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1404,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {
