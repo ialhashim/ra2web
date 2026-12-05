@@ -308,10 +308,10 @@ index 33655c1..5364e49 100644
  {
      if (rclsid && riid)
 diff --git a/src/wndproc.c b/src/wndproc.c
-index 3555058..5f02dbd 100644
+index 3555058..5a5b9a1 100644
 --- a/src/wndproc.c
 +++ b/src/wndproc.c
-@@ -16,8 +16,921 @@
+@@ -16,8 +16,930 @@
  #include "versionhelpers.h"
  
  
@@ -732,6 +732,15 @@ index 3555058..5f02dbd 100644
 +            *(int*)0xA8B558 = fps[value];      /* SessionClass::DesiredFrameRate */
 +        }
 +        break;
++    case 11:                                   /* a seat nobody took is closed out: its things blow up and the house is defeated */
++    {
++        DWORD* hv = YR_HOUSES;
++        BYTE* h = value >= 0 && value < (int)hv[4] ? ((BYTE**)hv[1])[value] : NULL;
++        if (!h || IsBadWritePtr(h, 0x5800) || h[H_DEFEATED]) break;
++        ((void(__fastcall*)(void*, void*))0x4FC6D0)(h, NULL);                  /* HouseClass::DestroyAll */
++        if (!h[H_DEFEATED]) ((void(__fastcall*)(void*, void*))0x4FC0B0)(h, NULL); /* HouseClass::AcceptDefeat */
++        break;
++    }
 +    case 10:                                   /* difficulty of every computer player, also of houses taken over later */
 +    {
 +        if (value < 0 || value > 2) break;
@@ -1233,7 +1242,7 @@ index 3555058..5f02dbd 100644
  #ifdef _DEBUG
      if (uMsg != WM_MOUSEMOVE && uMsg != WM_NCMOUSEMOVE && uMsg != WM_NCHITTEST && uMsg != WM_SETCURSOR &&
          uMsg != WM_KEYUP && uMsg != WM_KEYDOWN && uMsg != WM_CHAR && uMsg != WM_DEADCHAR && uMsg != WM_INPUT &&
-@@ -883,7 +1796,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -883,7 +1805,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_RBUTTONUP:
      case WM_MBUTTONUP:
      {
@@ -1242,7 +1251,7 @@ index 3555058..5f02dbd 100644
          {
              int x = GET_X_LPARAM(lParam);
              int y = GET_Y_LPARAM(lParam);
-@@ -927,7 +1840,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -927,7 +1849,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
      case WM_MBUTTONDOWN:
      case WM_MOUSEMOVE:
      {
@@ -1251,7 +1260,7 @@ index 3555058..5f02dbd 100644
          {
              return 0;
          }
-@@ -981,7 +1894,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
+@@ -981,7 +1903,7 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
          case WM_RBUTTONDOWN:
          case WM_XBUTTONDOWN:
          {

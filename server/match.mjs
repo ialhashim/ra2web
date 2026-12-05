@@ -451,5 +451,6 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
   }
   // how a seat starts: as set up, or after a checkpoint the way it was when the checkpoint was made (the computer played it or not)
   const seatPlan = (n) => (current && current.plan.players[n - 1] && (current.ai ? { ...current.plan.players[n - 1], computer: current.ai.includes(n) } : current.plan.players[n - 1])) || null;
-  return { publicCatalog, previewFile, start, stop, rollback, pause, saveNow, setLive, setSize, state, seatPlan, gamesGone, get current() { return current; }, get busy() { return busy; } };
+  const minutes = () => (current ? current.minutes0 + (Date.now() - current.started - current.pausedMs - (current.paused ? Date.now() - current.pausedAt : 0)) / 60000 : 0); // of play, pauses left out
+  return { minutes, publicCatalog, previewFile, start, stop, rollback, pause, saveNow, setLive, setSize, state, seatPlan, gamesGone, get current() { return current; }, get busy() { return busy; } };
 }

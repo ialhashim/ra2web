@@ -347,6 +347,28 @@ def option_job(ev):
     say(res)
 
 
+# Who is still in the match: {"t":"houses","id":n,"hwnd":any game of it} -> every player house with
+# whether a person has it and whether it is defeated.
+def houses_job(ev):
+    res = {"t": "houses", "id": ev.get("id"), "ok": False}
+    try:
+        g = Game(int(ev["hwnd"]))
+        try:
+            count, out = g.i32(0xA80228 + 0x10), []
+            for i in range(min(count, 32)):
+                h = g.house(i)
+                kind = g.i32(h + 0x34) & 0xFFFFFFFF  # HouseClass::Type
+                if not h or not kind or g.read(kind + 0x1A6, 1)[0]:  # MultiplayPassive: neutral and the like
+                    continue
+                out.append({"i": i, "human": not g.is_ai(h), "defeated": g.defeated(h)})
+            res.update(ok=bool(g.my_house()) and g.frame >= AI_START, houses=out, frame=g.frame)
+        finally:
+            g.close()
+    except Exception as ex:
+        res["err"] = str(ex)
+    say(res)
+
+
 # Pause: {"t":"freeze","id":n,"pids":[...],"on":true|false} suspends (or resumes) every game of the
 # match in one go. All of them stop within a moment of each other, so when they are released none has
 # run ahead of the others and the match carries on where it stopped.
@@ -397,6 +419,9 @@ for line in sys.stdin:
             continue
         if ev.get("t") == "freeze":
             say(freeze(ev))
+            continue
+        if ev.get("t") == "houses":
+            houses_job(ev)
             continue
         if ev.get("t") == "option":
             threading.Thread(target=option_job, args=(ev,), daemon=True).start()

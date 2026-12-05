@@ -542,6 +542,31 @@ const matches = createMatches({
   save: async () => { const s = [...seats.values()].find((x) => !x.over && x.ai !== true); /* the game only takes orders from a house a person plays */ if (!s) return false; const r = await askInjector({ t: 'save', hwnd: s.info.hwnd }); return !!r.ok; },
   freeze: async (on) => { const pids = [...seats.values()].map((s) => s.info.pid); if (!pids.length) return false; const r = await askInjector({ t: 'freeze', pids, on }); return !!r.ok; },
 });
+// A seat nobody has taken stays in the match, so someone who joins late can still jump in. Once the
+// match is ten minutes old and every computer player is beaten, such seats are closed out (the house
+// is defeated in every game on the same frame), so the match can end instead of waiting for them.
+const UNCLAIMED_AFTER = 10; // minutes of play
+let closingOut = false;
+setInterval(async () => {
+  const cur = matches.current;
+  if (!cur || cur.paused || matches.busy || closingOut || matches.minutes() < UNCLAIMED_AFTER) return;
+  const all = [...seats.values()];
+  if (!all.length || all.length < cur.plan.seats || all.some((s) => s.over || s.aiBusy)) return;
+  const free = all.filter((s) => !s.controller && s.ai === false && !owners[s.info.seat]);
+  if (!free.length || free.length === all.length) return; // nobody to close out, or nobody playing at all
+  closingOut = true;
+  try {
+    const r = await askInjector({ t: 'houses', hwnd: all[0].info.hwnd });
+    if (!r.ok || r.houses.some((h) => !h.human && !h.defeated)) return; // a computer player is still in it
+    for (const s of free) {
+      const p = await askInjector({ t: 'probe', hwnd: s.info.hwnd });
+      if (!p.ok || p.defeated || p.ai || s.controller || matches.current !== cur) continue;
+      const o = await askInjector({ t: 'option', all: all.map((x) => x.info.hwnd), opt: 11, value: p.house });
+      if (o.ok) console.log(`seat${s.info.seat}: nobody took it and the computer players are beaten - closed out`);
+    }
+  } finally { closingOut = false; }
+}, 10000);
+
 async function matchCommand(c, e) {
   const tell = (o) => { if (c.ws.readyState === 1) c.ws.send(JSON.stringify({ t: 'matchResult', op: e.op, ...o })); };
   try {
