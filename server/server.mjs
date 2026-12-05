@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 import { WebSocketServer } from 'ws';
+import nodeDataChannel from 'node-datachannel';
 import { AccessToken } from 'livekit-server-sdk';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -264,13 +265,13 @@ class VideoStream {
     if (key) this.gop = [];
     this.gop.push(msg); // kept so a new watcher starts instantly instead of waiting for the next keyframe
     for (const c of this.watchers()) {
-      if (c.ws.readyState !== 1) continue;
+      if (c.fast.readyState !== 1) continue;
       if (c.needKey) { if (!key) continue; c.needKey = false; }
-      if (c.ws.bufferedAmount > backlogLimit(c)) { c.needKey = true; continue; } // slow link: skip ahead to the next keyframe
-      c.ws.send(msg, { binary: true });
+      if (c.fast.bufferedAmount > backlogLimit(c)) { c.needKey = true; continue; } // slow link: skip ahead to the next keyframe
+      c.fast.send(msg, { binary: true });
     }
   }
-  sendGop(c) { c.needKey = !this.gop.length; c.lenientUntil = Date.now() + 4000; if (c.ws.readyState === 1) for (const m of this.gop) c.ws.send(m, { binary: true }); }
+  sendGop(c) { c.needKey = !this.gop.length; c.lenientUntil = Date.now() + 4000; if (c.fast.readyState === 1) for (const m of this.gop) c.fast.send(m, { binary: true }); }
 }
 
 class Seat {
@@ -295,7 +296,7 @@ class Seat {
         const r = await askInjector({ t: 'probe', hwnd: this.info.hwnd });
         if (!here()) return;
         if (!r.ok) { this.aiRetry = now + 5000; return; } // still loading
-        this.ai = !!r.ai; if (r.ai) this.autoAI = true;
+        this.ai = !!r.ai; if (r.ai) { this.autoAI = true; this.aiNow = true; } // the computer keeps the house across a host restart, without a pause
         broadcastState();
       }
       const want = !this.attended() && this.autoAI && (this.aiNow || now - this.idleSince >= AI_GRACE);
@@ -386,7 +387,7 @@ class Seat {
     if (!pkt.length || pkt.subarray(0, 4).toString('latin1') === 'Opus') return; // stream headers
     const head = Buffer.alloc(9); head[0] = 2; head.writeDoubleLE(Date.now(), 1);
     const msg = Buffer.concat([head, pkt]);
-    for (const c of this.watchers()) if (c.ws.readyState === 1 && c.ws.bufferedAmount < 1_500_000) c.ws.send(msg, { binary: true });
+    for (const c of this.watchers()) if (c.fast.readyState === 1 && c.fast.bufferedAmount < 1_500_000) c.fast.send(msg, { binary: true });
   }
   stopAudio() { const a = this.audio; this.audio = null; if (a) { try { a.cap.kill(); a.enc.kill(); } catch {} } }
   close() { clearTimeout(this.audioStop); this.releaseInput(); this.stopVideo(); this.stopAudio(); }
@@ -499,7 +500,7 @@ setInterval(() => {
   for (const s of seats.values()) {
     if (!s.curDirty) continue; s.curDirty = false;
     const m = curMsg(s);
-    for (const c of s.watchers()) if (c.ws.readyState === 1) c.ws.send(m);
+    for (const c of s.watchers()) if (c.fast.readyState === 1) c.fast.send(m);
   }
 }, 33);
 
@@ -556,28 +557,85 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ---- websocket: video out, input + seat control in ----
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16384 });
+
+// ---- direct link. Through the tunnel every picture and every click travels to the tunnel's data
+// centre and back, which can be far away from both the host and the player. So each browser also
+// opens a WebRTC data channel straight to this PC (the two find each other with STUN; the offer and
+// answer go over the WebSocket). When it opens, everything that is sensitive to delay - video, audio,
+// the cursor, input and the ping - uses it; the WebSocket keeps the seat bookkeeping and remains the
+// fallback for players whose network does not allow a direct connection.
+const STUN = ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'];
+const CHUNK = 60000; // a data channel message has a size limit: longer ones are sent in pieces (first byte 1 = more follows, 0 = last)
+function fastLink(c) {
+  return {
+    get readyState() { return c.dc ? 1 : c.ws.readyState; },
+    get bufferedAmount() { try { return c.dc ? c.dc.bufferedAmount() : c.ws.bufferedAmount; } catch { return 0; } },
+    send(msg, opts) {
+      if (!c.dc) return c.ws.send(msg, opts);
+      try {
+        if (typeof msg === 'string') return void c.dc.sendMessage(msg);
+        for (let at = 0; at < msg.length || !at; at += CHUNK) {
+          const last = at + CHUNK >= msg.length;
+          c.dc.sendMessageBinary(Buffer.concat([Buffer.from([last ? 0 : 1]), msg.subarray(at, at + CHUNK)]));
+          if (last) break;
+        }
+      } catch { dropDirect(c); }
+    },
+  };
+}
+function dropDirect(c) {
+  const { dc, pc } = c; c.dc = null; c.pc = null;
+  try { dc?.close(); } catch {} try { pc?.close(); } catch {}
+  if (dc) { c.needKey = true; console.log(`${c.name}: direct link closed, back on the tunnel`); }
+}
+function directOffer(c, e, onMessage) {
+  if (typeof e.sdp === 'string' && e.type === 'offer') {
+    dropDirect(c);
+    const pc = new nodeDataChannel.PeerConnection(`ra2web-${c.identity}`, { iceServers: STUN });
+    c.pc = pc;
+    const tell = (o) => { if (c.pc === pc && c.ws.readyState === 1) c.ws.send(JSON.stringify({ t: 'rtc', ...o })); };
+    pc.onLocalDescription((sdp, type) => tell({ sdp, type }));
+    pc.onLocalCandidate((candidate, mid) => tell({ candidate, mid }));
+    pc.onStateChange((st) => { if (c.pc === pc && (st === 'failed' || st === 'closed' || st === 'disconnected')) dropDirect(c); });
+    pc.onDataChannel((dc) => {
+      const open = () => {
+        if (c.pc !== pc || c.dc === dc) return;
+        c.dc = dc; console.log(`${c.name}: direct link`);
+        const s = seats.get(c.watch); if (s) { s.sendGop(c); c.fast.send(curMsg(s)); } // the picture starts over on the new link
+      };
+      dc.onOpen(open); dc.onClosed(() => { if (c.dc === dc) dropDirect(c); }); dc.onError(() => {});
+      dc.onMessage((m) => { if (typeof m === 'string' && m.length <= 4096) onMessage(m); });
+      if (dc.isOpen()) open();
+    });
+    try { pc.setRemoteDescription(e.sdp, 'offer'); } catch { dropDirect(c); }
+  } else if (typeof e.candidate === 'string' && c.pc) {
+    try { c.pc.addRemoteCandidate(e.candidate, typeof e.mid === 'string' ? e.mid : '0'); } catch {}
+  }
+}
 wss.on('connection', (ws, req) => {
   const q = new URL(req.url, 'http://x').searchParams;
   const identity = q.get('id') || '';
   if (!/^p-[a-z0-9]{8,32}$/.test(identity) || !safeEq(q.get('sig') || '', sign(identity))) return ws.close(4001, 'join first');
-  const c = { ws, identity, name: names.get(identity) || String(q.get('name') || 'Player').slice(0, 24), watch: null, q: DEFAULT_Q, needKey: true, lenientUntil: 0 };
+  const c = { ws, identity, name: names.get(identity) || String(q.get('name') || 'Player').slice(0, 24), watch: null, q: DEFAULT_Q, needKey: true, lenientUntil: 0, pc: null, dc: null };
+  c.fast = fastLink(c);
   names.set(identity, c.name);
   clients.add(c);
   clearTimeout(releaseTimers.get(identity)); releaseTimers.delete(identity);
   ws.send(stateMsg());
 
-  ws.on('message', (data, isBinary) => {
-    if (isBinary) return;
-    let e; try { e = JSON.parse(data.toString()); } catch { return; }
+  ws.on('message', (data, isBinary) => { if (!isBinary) onMessage(data.toString(), ws); });
+  const onMessage = (text, via) => { // via: the WebSocket, or nothing for the direct link
+    let e; try { e = JSON.parse(text); } catch { return; }
     switch (e.t) {
-      case 'ping': return ws.send(JSON.stringify({ t: 'pong', id: e.id }));
+      case 'ping': return (via || c.fast).send(JSON.stringify({ t: 'pong', id: e.id }));
+      case 'rtc': return directOffer(c, e, (m) => onMessage(m, null));
       case 'watch': {
         const prev = seats.get(c.watch), next = seats.get(String(e.seat));
         c.watch = next ? next.info.seat : null;
         if (QUALITIES.includes(e.q)) c.q = e.q;
         prev?.syncVideo();
-        if (next) { next.syncVideo(); next.sendGop(c); ws.send(curMsg(next)); }
+        if (next) { next.syncVideo(); next.sendGop(c); c.fast.send(curMsg(next)); }
         return broadcastState();
       }
       case 'claim': {
@@ -632,9 +690,9 @@ wss.on('connection', (ws, req) => {
         if (s && s.controller === identity) s.input(e);
       }
     }
-  });
+  };
   ws.on('close', () => {
-    clients.delete(c);
+    clients.delete(c); dropDirect(c);
     seats.get(c.watch)?.syncVideo();
     if (!connected(identity)) {
       for (const s of seats.values()) if (s.controller === identity) s.releaseInput();

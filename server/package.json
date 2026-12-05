@@ -9,6 +9,7 @@
     "@livekit/rtc-node": "^1.2.3",
     "livekit-client": "^2.26.2",
     "livekit-server-sdk": "^2.20.1",
+    "node-datachannel": "^0.33.7",
     "ws": "^8.18.0"
   }
 }

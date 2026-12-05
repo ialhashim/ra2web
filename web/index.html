@@ -212,20 +212,60 @@ function connectWs() {
   const u = new URL('/ws', location.href); u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   u.searchParams.set('id', auth.identity); u.searchParams.set('sig', auth.sig); u.searchParams.set('name', auth.name);
   ws = new WebSocket(u); ws.binaryType = 'arraybuffer';
-  ws.onopen = () => { wsBackoff = 500; if (!watching && wanted) watching = wanted; sendWatch(); };
-  ws.onmessage = (ev) => (typeof ev.data === 'string' ? onControl(JSON.parse(ev.data)) : new Uint8Array(ev.data, 0, 1)[0] === 2 ? onAudio(ev.data) : onVideo(ev.data));
+  ws.onopen = () => { wsBackoff = 500; if (!watching && wanted) watching = wanted; sendWatch(); connectDirect(); };
+  ws.onmessage = (ev) => (typeof ev.data === 'string' ? onControl(JSON.parse(ev.data)) : direct ? 0 : onMedia(ev.data)); // with the direct link open, pictures come only from there
   ws.onclose = (ev) => {
     if (ev.code === 4001) { store.set('code', ''); store.set('sig', ''); location.reload(); return; }
-    center('Connection to the host was lost. Reconnecting…'); gotKey = false;
+    center('Connection to the host was lost. Reconnecting…'); gotKey = false; closeDirect();
     setTimeout(connectWs, wsBackoff); wsBackoff = Math.min(wsBackoff * 2, 5000);
   };
 }
 const QUALITIES = [1000, 2000, 3000, 5000, 8000, 12000, 20000]; // kbit/s, same list as the host
 const quality = () => (QUALITIES.includes(+store.get('q')) ? +store.get('q') : 5000);
 const sendWatch = () => { if (watching) send({ t: 'watch', seat: watching, q: quality() }); };
-const send = (o) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+const FAST = new Set(['ping', 'move', 'down', 'up', 'key', 'idle']); // what is sensitive to delay goes over the direct link when there is one
+const send = (o) => {
+  if (direct && FAST.has(o.t)) { try { direct.send(JSON.stringify(o)); return; } catch {} }
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(o));
+};
+const onMedia = (buf) => (new Uint8Array(buf, 0, 1)[0] === 2 ? onAudio(buf) : onVideo(buf));
+
+// ---- direct link to the host PC (WebRTC data channel). The address in the browser goes through a
+// tunnel whose data centre may be far from everybody; this channel goes straight from this browser to
+// the host. When it opens, video, audio, the cursor, input and the ping use it. If the two networks
+// cannot reach each other directly, everything simply stays on the tunnel.
+let pc = null, direct = null, directParts = [], directRetry = 0;
+function closeDirect() {
+  const had = direct; direct = null; directParts = [];
+  try { pc?.close(); } catch {} pc = null;
+  if (had) gotKey = false; // the picture starts over on the other link
+}
+function connectDirect() {
+  closeDirect(); clearTimeout(directRetry);
+  if (!('RTCPeerConnection' in window)) return;
+  const mine = pc = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] });
+  const dc = mine.createDataChannel('game'); dc.binaryType = 'arraybuffer';
+  const again = () => { if (pc !== mine) return; closeDirect(); sendWatch(); clearTimeout(directRetry); directRetry = setTimeout(() => { if (!pc && ws && ws.readyState === 1) connectDirect(); }, 15000); };
+  dc.onopen = () => { if (pc === mine) { direct = dc; gotKey = false; } };
+  dc.onclose = again;
+  dc.onmessage = (ev) => {
+    if (pc !== mine) return;
+    if (typeof ev.data === 'string') return onControl(JSON.parse(ev.data));
+    const part = new Uint8Array(ev.data); // first byte: 1 = more pieces follow, 0 = last piece
+    if (part[0] === 0 && !directParts.length) return onMedia(ev.data.slice(1));
+    directParts.push(part.subarray(1));
+    if (part[0] !== 0) return;
+    const whole = new Uint8Array(directParts.reduce((n, x) => n + x.length, 0));
+    let at = 0; for (const x of directParts) { whole.set(x, at); at += x.length; }
+    directParts = []; onMedia(whole.buffer);
+  };
+  mine.onicecandidate = (ev) => { if (ev.candidate && pc === mine) send({ t: 'rtc', candidate: ev.candidate.candidate, mid: ev.candidate.sdpMid }); };
+  mine.onconnectionstatechange = () => { if (mine.connectionState === 'failed' || mine.connectionState === 'disconnected') again(); };
+  mine.createOffer().then((o) => mine.setLocalDescription(o)).then(() => { if (pc === mine) send({ t: 'rtc', type: 'offer', sdp: mine.localDescription.sdp }); }).catch(() => {});
+}
 
 function onControl(m) {
+  if (m.t === 'rtc') { if (!pc) return; if (m.sdp) pc.setRemoteDescription({ type: m.type, sdp: m.sdp }).catch(() => {}); else if (m.candidate) pc.addIceCandidate({ candidate: m.candidate, sdpMid: m.mid }).catch(() => {}); return; }
   if (m.t === 'pong') { const t0 = stat.pings.get(m.id); if (t0) { stat.rtt = performance.now() - t0; stat.pings.delete(m.id); } return; }
   if (m.t === 'cur') { if (m.seat === watching) { cur.f = m.f; cur.rx = m.x; cur.ry = m.y; placeCursor(); } return; }
   if (m.t === 'ask') return showAsk(m);
@@ -618,7 +658,7 @@ setInterval(showClock, 5000);
 // ---- stats ----
 setInterval(() => {
   $('stats').style.display = $('showStats').checked ? '' : 'none';
-  $('stats').textContent = `${GW}×${GH} · ${stat.frames} fps · ${(stat.bytes * 8 / 1e6).toFixed(1)} Mbit/s · ping ${stat.rtt.toFixed(0)} ms`;
+  $('stats').textContent = `${GW}×${GH} · ${stat.frames} fps · ${(stat.bytes * 8 / 1e6).toFixed(1)} Mbit/s · ping ${stat.rtt.toFixed(0)} ms${direct ? ' · direct' : ''}`;
   stat.frames = 0; stat.bytes = 0;
   const id = ++stat.id; stat.pings.set(id, performance.now()); send({ t: 'ping', id });
 }, 1000);
