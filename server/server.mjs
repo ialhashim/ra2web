@@ -110,10 +110,19 @@ if (!lkCloud) {
   lk.on('exit', (c) => console.log('livekit-server exited', c));
   children.add(lk);
 }
-const stopAll = () => { for (const c of children) { try { c.kill(); } catch {} } process.exit(0); };
+const stopAll = (code) => { for (const c of children) { try { c.kill(); } catch {} } process.exit(code === 1 ? 1 : 0); };
 process.on('SIGINT', stopAll); process.on('SIGTERM', stopAll);
 // A helper process failing (ffmpeg, the injector, cloudflared) must never take the whole session down.
-process.on('uncaughtException', (e) => console.error('host error (continuing):', e));
+process.on('uncaughtException', (e) => {
+  // A second host on the same PC cannot work (the page's address is taken) and must not linger half-started.
+  if (e?.code === 'EADDRINUSE' && e.port === PORT) {
+    console.error(`
+ra2web is already running on this PC (port ${PORT} is in use).
+Use the host that is open: http://localhost:${PORT}/  - or close it first, then start again.`);
+    return stopAll(1);
+  }
+  console.error('host error (continuing):', e);
+});
 
 // ---- internet: Cloudflare quick tunnel. Started detached and reused by the next host start when it
 // is still running; watched, and restarted (with a new address) if it dies. ----
