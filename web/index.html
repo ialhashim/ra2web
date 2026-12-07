@@ -40,7 +40,7 @@
   .spacer { flex: 1; }
   #clock { font-size: 10px; color: #4d5863; white-space: nowrap; letter-spacing: .2px; min-height: 14px; }
 
-  #stage { position: relative; min-width: 0; min-height: 0; background: #000; display: grid; place-items: center; overflow: hidden; }
+  #stage { grid-column: 2; position: relative; min-width: 0; min-height: 0; background: #000; display: grid; place-items: center; overflow: hidden; }
   #game { touch-action: none; outline: none; display: block; flex: none; }
   #stage.fixed { overflow: auto; place-items: safe center; } #stage.fixed #game { image-rendering: pixelated; }
   #people.off { display: none; }
