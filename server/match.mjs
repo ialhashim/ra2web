@@ -75,6 +75,29 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     return seatsAt;
   }
   const seatDir = (n) => path.join(seatsDir(), `seat${n}`);
+
+  // The games play their sound on this output device (part of its name is enough), which is one nobody listens to.
+  // A game that does not find it plays on the PC's default device instead: every game is then heard on the host's
+  // speakers at once. Each seat's stream still carries only its own game. Asked at the start and before every match,
+  // said once per change. An empty name means the default device is wanted.
+  const AUDIO_DEVICE = process.env.RA2WEB_AUDIO_DEVICE ?? 'Steam Streaming Speakers';
+  let audioSaid = null;
+  function checkAudio() {
+    if (!AUDIO_DEVICE || process.platform !== 'win32') return Promise.resolve(true);
+    // playback devices that are plugged in and enabled ("{0.0.0." in the id: output; "{0.0.1.": input)
+    const ps = "Get-PnpDevice -Class AudioEndpoint -Status OK | Where-Object { $_.InstanceId -like '*{0.0.0.*' } | ForEach-Object { $_.FriendlyName }";
+    return new Promise((done) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 20000 }, (err, out) => {
+      if (err) return done(true); // not known: say nothing
+      const names = String(out).split(/\r?\n/).map((l) => l.trim()).filter(Boolean), found = names.some((l) => l.toLowerCase().includes(AUDIO_DEVICE.toLowerCase()));
+      if (found !== audioSaid) {
+        if (!found) log(`WARNING: no sound output device named "${AUDIO_DEVICE}" on this PC, so every game plays on the PC's own speakers, all of them at once. Each seat's stream still has only its own game. To fix: install Steam's "Steam Streaming Speakers" (Steam installs it when this PC first hosts a Remote Play session), or name another unused output device in RA2WEB_AUDIO_DEVICE. Output devices here: ${names.join('; ') || 'none'}.`);
+        else if (audioSaid === false) log(`The sound output device "${AUDIO_DEVICE}" is there now; games started from here on play on it.`);
+        audioSaid = found;
+      }
+      done(found);
+    }));
+  }
+  checkAudio();
   let cat = null, current = null, busy = false, procs = [];
   // the picture size of each seat's game, kept across matches (a game takes it when it starts)
   const SIZE_FILE = path.join(root, '.sizes.json');
@@ -296,7 +319,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
   }
   function launch(n, held) {
     const dir = seatDir(n);
-    const env = { ...process.env, CNC_DDRAW_REMOTE_INPUT: '1', CNC_DDRAW_REMOTE_CURSOR: '1', CNC_DDRAW_REMOTE_VIDEO: '60', CNC_DDRAW_DSOUND_DEVICE: process.env.RA2WEB_AUDIO_DEVICE ?? 'Steam Streaming Speakers' };
+    const env = { ...process.env, CNC_DDRAW_REMOTE_INPUT: '1', CNC_DDRAW_REMOTE_CURSOR: '1', CNC_DDRAW_REMOTE_VIDEO: '60', CNC_DDRAW_DSOUND_DEVICE: AUDIO_DEVICE };
     if (held) env.CNC_DDRAW_REMOTE_HOLD = held; else delete env.CNC_DDRAW_REMOTE_HOLD;
     const p = spawn(path.join(dir, 'Syringe.exe'), ['-i=Ares.dll', '-i=CnCNet-Spawner.dll', '-i=Phobos.dll', 'gamemd-spawn.exe', '--args="-SPAWN -LOG -CD"'],
       { cwd: dir, env, stdio: 'ignore', windowsVerbatimArguments: true });
@@ -372,6 +395,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     if (busy) throw new Error('The host is already starting a match.');
     busy = true;
     try {
+      checkAudio(); // not waited for: it only writes to the log
       const files = spawnFiles(pl, load ? cpName(load.index) : null);
       await closeGames();
       current = null; onChange();

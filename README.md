@@ -42,7 +42,9 @@ installed on the players' side, and the game's own folder on the host is never c
 - Red Alert 2: Yuri's Revenge with the CnCNet client files (the folder that contains
   `gamemd-spawn.exe`, `Syringe.exe`, `Resources\` and `INI\`).
 - For game sound: an audio output device named "Steam Streaming Speakers" (installed by Steam's
-  Remote Play), or another device named in `RA2WEB_AUDIO_DEVICE`.
+  Remote Play), or another device named in `RA2WEB_AUDIO_DEVICE`. Without it every game plays on
+  the host's own speakers at once (each seat's stream still has only its own game); the host
+  window prints a warning when the device is missing.
 
 Players only need a current browser.
 
