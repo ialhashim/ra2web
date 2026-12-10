@@ -253,7 +253,8 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
       fs.writeFileSync(path.join(dir, file), lines.join('\r\n'), 'latin1');
     };
     edit('ddraw.ini', 'ddraw', { windowed: 'true', fullscreen: 'false', width: '0', height: '0', border: 'true', posX: String(40 + (n - 1) * 60), posY: String(40 + (n - 1) * 60),
-      savesettings: '0', resizable: 'false', noactivateapp: 'true', center_window: '0', maxfps: '60' });
+      savesettings: '0', resizable: 'false', noactivateapp: 'true', center_window: '0', maxfps: '60',
+      singlecpu: 'false' }); // "true" keeps every game's main thread on CPU 0, so all the games of a match share one core
     edit('RA2MD.INI', 'Video', { ScreenWidth: String(sizeOf(n)[0]), ScreenHeight: String(sizeOf(n)[1]), 'Video.Windowed': 'True' });
     edit('RA2MD.INI', 'Debug', { SkipCreateAppMutex: 'True' });
     const shipped = path.join(root, 'bin', 'ddraw.dll'); // a packaged copy brings it; from source it is built by host/build-ddraw.ps1
