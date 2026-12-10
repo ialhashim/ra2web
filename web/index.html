@@ -52,6 +52,13 @@
   #banner b { color: var(--accent); font-weight: 600; }
   #center { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); padding: 24px; pointer-events: none; }
   #centerMsg { white-space: pre-line; }
+  #startMap { position: relative; width: min(380px, 60vw, 70vh); margin: 14px auto 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #000; }
+  #startMap img { display: block; width: 100%; }
+  #startMap b, #startWho i { border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px #000; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; font: 700 11px/1 system-ui, sans-serif; display: grid; place-items: center; }
+  #startMap b { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; }
+  #startWho { display: inline-grid; gap: 5px; margin-top: 14px; text-align: left; font-size: 15px; white-space: nowrap; }
+  #startWho div { display: flex; align-items: center; gap: 9px; }
+  #startWho i { width: 20px; height: 20px; flex: none; font-style: normal; }
   .rb.locked { opacity: .35; }
   #center.veil { background: #0b0e12b0; color: var(--text); font-size: 18px; z-index: 3; }
   #center button { pointer-events: auto; display: block; margin: 12px auto 0; background: var(--accent); color: #04121f; border: 0; border-radius: 8px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
@@ -365,15 +372,45 @@ function onControl(m) {
   else if (!has(watching)) watch(state.seats[0].seat, true);
   if (watching && !canWatch(watching) && mySeat()) watch(mySeat());
   const paused = !!state.match.current?.paused && state.seats.length > 0;
-  if (paused && state.match.current.waiting) {
-    const who = state.seats.map((s) => `Seat ${s.seat}: ${s.controllerName || (state.match.current.slots[s.seat - 1]?.computer ? 'the computer' : 'free')}`).join('\n');
-    center(`The match is ready. Take your seats.\n\n${who}`, { label: 'Start the match', fn: () => send({ t: 'match', op: 'resume' }) });
-  }
+  if (paused && state.match.current.waiting) readyScreen();
   else if (paused) center('The match is paused.', { label: 'Resume', fn: () => send({ t: 'match', op: 'resume' }) });
   else if (pausedShown) center('');
   pausedShown = paused; $('center').classList.toggle('veil', paused);
   if (before && !mySeat()) toast('You no longer control a seat.');
   render();
+}
+// The stop at the start of a new match: who is in it, each in the player's colour, and where on the map
+// each one starts. The map and the colours come with the catalog, which is fetched here if nobody opened
+// the match panel yet.
+let startMapEl = null, startMapKey = '';
+function readyScreen() {
+  const cur = state.match.current;
+  if (!cur?.waiting || !cur.paused || !state.seats.length) return;
+  center('The match is ready. Take your seats.', { label: 'Start the match', fn: () => send({ t: 'match', op: 'resume' }) });
+  if (!catalog) fetchCatalog().then(() => catalog && readyScreen());
+  const rgb = (p) => { const c = catalog?.colors.find((x) => x.index === p.color); return c ? `rgb(${c.rgb.join(',')})` : '#888'; };
+  const tag = (p, i) => (p.kind === 'ai' ? 'C' : String(i + 1));
+  const name = (p, i) => {
+    const s = state.seats.find((x) => x.seat === i + 1);
+    const who = p.kind === 'ai' ? `Computer · ${catalog?.difficulties[p.difficulty] ?? ''}` : `Seat ${i + 1}: ${s?.controllerName || (p.computer ? 'the computer' : 'free')}`;
+    return who + (p.team ? ` · team ${'ABCD'[p.team - 1]}` : '');
+  };
+  const who = el('div', { id: 'startWho' }, cur.slots.map((p, i) => el('div', {}, [el('i', { textContent: tag(p, i), style: `background:${rgb(p)}` }), el('span', { textContent: name(p, i) })])));
+  const map = catalog?.maps.find((x) => x.id === cur.map), key = `${cur.id}|${!!catalog}`;
+  if (map && map.local?.length === 4 && key !== startMapKey) { // built once for a match: a picture made again with every update would flicker
+    const W = map.size[2], [lx, ly, lw, lh] = map.local;
+    startMapEl = el('div', { id: 'startMap', style: map.preview ? '' : `aspect-ratio:${lw * 2}/${lh}` }); // the picture gives the shape; a map without one gets the map's own
+    if (map.preview) startMapEl.append(el('img', { src: `/api/preview?map=${encodeURIComponent(map.id)}&id=${encodeURIComponent(auth.identity)}&sig=${encodeURIComponent(auth.sig)}`, alt: '' }));
+    cur.slots.forEach((p, i) => {
+      const at = map.starts[p.start]; if (!at) return;
+      const x = ((at.x - at.y + W - 1) / 2 - lx) / lw, y = ((at.x + at.y - W - 1) / 2 - ly) / lh;
+      startMapEl.append(el('b', { textContent: tag(p, i), style: `left:${Math.min(Math.max(x, 0.03), 0.97) * 100}%;top:${Math.min(Math.max(y, 0.05), 0.95) * 100}%;background:${rgb(p)}` }));
+    });
+    startMapKey = key;
+  }
+  const msg = $('centerMsg'), btn = msg.querySelector('button');
+  if (map && startMapEl && startMapKey === key) msg.insertBefore(startMapEl, btn);
+  msg.insertBefore(who, btn);
 }
 const mySeat = () => state.seats.find((s) => s.controller === me)?.seat ?? null;
 const controlling = () => watching !== null && mySeat() === watching;

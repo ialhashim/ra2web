@@ -475,7 +475,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
   function gamesGone() { if (current && !busy && Date.now() - current.started > 20000) { current = null; prune(); onChange(); } }
 
   function state() {
-    const cur = current && { id: current.plan.id, mapName: current.plan.mapName, mode: current.plan.mode, seats: current.plan.seats, players: current.plan.players.length,
+    const cur = current && { id: current.plan.id, map: current.plan.map, mapName: current.plan.mapName, mode: current.plan.mode, seats: current.plan.seats, players: current.plan.players.length,
       started: current.started, paused: current.paused, waiting: !!current.waiting, noPeek: !!current.plan.noPeek, loaded: current.loaded,
       options: Object.fromEntries(liveOptions().map((o) => [o.id, current.plan.options[o.id]])), aiLevel: current.plan.live?.aiLevel ?? 0,
       slots: current.plan.players.map((p) => ({ kind: p.kind, computer: p.computer, side: p.side, color: p.color, start: p.start, team: p.team, difficulty: p.difficulty })) };
