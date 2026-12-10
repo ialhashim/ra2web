@@ -258,7 +258,9 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     edit('RA2MD.INI', 'Debug', { SkipCreateAppMutex: 'True' });
     const shipped = path.join(root, 'bin', 'ddraw.dll'); // a packaged copy brings it; from source it is built by host/build-ddraw.ps1
     const dll = fs.existsSync(shipped) ? shipped : path.join(root, '.build', 'cnc-ddraw', 'bin', 'Release', 'ddraw.dll');
-    if (fs.existsSync(dll)) fs.copyFileSync(dll, path.join(dir, 'ddraw.dll'));
+    // The seat's ddraw.dll is a hard link to the game's own at this point: take the link away first, so the
+    // game's file is never written through it (and a read-only one does not stop the seat with EPERM).
+    if (fs.existsSync(dll)) { fs.rmSync(path.join(dir, 'ddraw.dll'), { force: true }); fs.copyFileSync(dll, path.join(dir, 'ddraw.dll')); }
     for (const f of fs.readdirSync(dir)) if (/^SYNC\d*\.TXT$/i.test(f) || f === 'ra2web-ai.log') fs.rmSync(path.join(dir, f), { force: true });
   }
 
