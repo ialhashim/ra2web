@@ -74,7 +74,8 @@ const ENCODERS = (kbps) => {
   const br = `${kbps}k`, vbv = String(kbps * 100);
   return {
     h264_amf: ['-pix_fmt', 'nv12', '-c:v', 'h264_amf', '-usage', 'ultralowlatency', '-quality', 'speed', '-rc', 'vbr_latency', '-b:v', br, '-maxrate', br, '-bufsize', vbv, '-enforce_hrd', '1', '-header_insertion_mode', 'idr', '-forced_idr', '1'],
-    h264_nvenc: ['-pix_fmt', 'nv12', '-c:v', 'h264_nvenc', '-preset', 'p1', '-tune', 'ull', '-zerolatency', '1', '-rc', 'cbr', '-b:v', br, '-maxrate', br, '-bufsize', vbv, '-forced-idr', '1'],
+    // bgr0 as it comes from the game: the graphics card converts the colours, not ffmpeg on the CPU
+    h264_nvenc: ['-pix_fmt', 'bgr0', '-c:v', 'h264_nvenc', '-preset', 'p1', '-tune', 'ull', '-zerolatency', '1', '-rc', 'cbr', '-b:v', br, '-maxrate', br, '-bufsize', vbv, '-forced-idr', '1'],
     h264_qsv: ['-pix_fmt', 'nv12', '-c:v', 'h264_qsv', '-preset', 'veryfast', '-b:v', br, '-maxrate', br, '-bufsize', vbv],
     libx264: ['-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-x264-params', 'repeat-headers=1', '-b:v', br, '-maxrate', br, '-bufsize', vbv],
   };
