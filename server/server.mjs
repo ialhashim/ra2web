@@ -690,7 +690,7 @@ const server = http.createServer(async (req, res) => {
   }
   const cm = /^\/cursor\/(\d+)$/.exec(url.pathname); // cursor art dumped by the game itself (see ddraw patch)
   if (req.method === 'GET' && cm) {
-    const id = url.searchParams.get('id') || '', file = path.join(ROOT, '.seats', `seat${cm[1]}`, 'ra2web-cursor.bin');
+    const id = url.searchParams.get('id') || '', file = path.join(matches.seatDir(cm[1]), 'ra2web-cursor.bin');
     if (!safeEq(url.searchParams.get('sig') || '', sign(id)) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' });
     return res.end(fs.readFileSync(file));

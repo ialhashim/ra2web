@@ -124,6 +124,11 @@ Environment variables only:
 Files the host writes, all next to the folders and none of them in git: `.seats/`, `.checkpoints/`,
 `.session.json`, `.state.json`, `.prefs.json`, `.sizes.json`.
 
+The seats' game folders share the game's files through hard links, which only work within one drive.
+When the game is on another drive than ra2web, the host keeps them on the game's drive instead of in
+`.seats/`: in `ra2web-seats` next to the game folder, or at the top of that drive. The host window
+says so when it does. The game's own folder is not written to in either case.
+
 ## Limits
 
 - Tested with up to eight seats on one PC; every seat is a full copy of the game running on the host.

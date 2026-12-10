@@ -52,9 +52,29 @@ function setIniValue(lines, section, key, value) {
 }
 
 export function createMatches({ root, gameDir, log = console.log, onChange = () => {}, freeze = async () => false, save = async () => false, hold = async () => false, option = async () => ({ ok: false }), ready = async () => false, aiSeats = () => [], basePort = 51234, width = 1280, height = 720 }) {
-  const SEATS = path.join(root, '.seats'), SAVES = path.join(root, '.checkpoints');
+  const OWN_SEATS = path.join(root, '.seats'), SAVES = path.join(root, '.checkpoints');
   const game = (...p) => path.join(gameDir, ...p);
-  const seatDir = (n) => path.join(SEATS, `seat${n}`);
+  // A seat's game folder is made of hard links to the game's files, and a hard link cannot leave its drive:
+  // with the game on another drive every seat would be a full copy of it (2 GB and a minute each). So the
+  // seats are kept where a link to the game works: here, else next to the game folder, else at the top of
+  // the game's drive. Only when none of these takes a link are they kept here as copies.
+  let seatsAt = null;
+  function seatsDir() {
+    if (seatsAt) return seatsAt;
+    const exe = game('gamemd-spawn.exe');
+    if (!fs.existsSync(exe)) return OWN_SEATS; // no game yet: asked again when there is one
+    const links = (dir) => {
+      const made = !fs.existsSync(dir), test = path.join(dir, `.link-test-${process.pid}`);
+      try { fs.mkdirSync(dir, { recursive: true }); fs.rmSync(test, { force: true }); fs.linkSync(exe, test); fs.rmSync(test, { force: true }); return true; }
+      catch { if (made) try { fs.rmdirSync(dir); } catch { /* not ours to remove, or not there */ } return false; }
+    };
+    const elsewhere = [path.join(path.dirname(path.resolve(gameDir)), 'ra2web-seats'), path.join(path.parse(path.resolve(gameDir)).root, 'ra2web-seats')];
+    seatsAt = [OWN_SEATS, ...elsewhere].find(links) || OWN_SEATS;
+    if (seatsAt !== OWN_SEATS) log(`The game is on another drive, so the seats' game folders are kept on that drive: ${seatsAt}${fs.existsSync(OWN_SEATS) ? ` (the copies in ${OWN_SEATS} are no longer used and can be deleted)` : ''}`);
+    else if (!links(OWN_SEATS)) log(`No folder was found where a seat can share the game's files, so every seat is a full copy of the game in ${OWN_SEATS}.`);
+    return seatsAt;
+  }
+  const seatDir = (n) => path.join(seatsDir(), `seat${n}`);
   let cat = null, current = null, busy = false, procs = [];
   // the picture size of each seat's game, kept across matches (a game takes it when it starts)
   const SIZE_FILE = path.join(root, '.sizes.json');
@@ -484,5 +504,5 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
   // how a seat starts: as set up, or after a checkpoint the way it was when the checkpoint was made (the computer played it or not)
   const seatPlan = (n) => (current && current.plan.players[n - 1] && (current.ai ? { ...current.plan.players[n - 1], computer: current.ai.includes(n) } : current.plan.players[n - 1])) || null;
   const minutes = () => (current ? current.minutes0 + (Date.now() - current.started - current.pausedMs - (current.paused ? Date.now() - current.pausedAt : 0)) / 60000 : 0); // of play, pauses left out
-  return { minutes, publicCatalog, previewFile, start, stop, rollback, pause, saveNow, setLive, setSize, setPeek, resize, state, seatPlan, gamesGone, get current() { return current; }, get busy() { return busy; } };
+  return { minutes, publicCatalog, previewFile, start, stop, rollback, pause, saveNow, setLive, setSize, setPeek, resize, state, seatPlan, seatDir, gamesGone, get current() { return current; }, get busy() { return busy; } };
 }
