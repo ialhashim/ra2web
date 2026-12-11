@@ -546,7 +546,7 @@ setInterval(() => {
 const GAME_DIR = process.env.RA2WEB_GAME_DIR || config.gameDir || 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Command & Conquer Red Alert II';
 if (!fs.existsSync(path.join(GAME_DIR, 'gamemd-spawn.exe'))) console.error(`The game was not found in "${GAME_DIR}" (no gamemd-spawn.exe). Put its folder into ra2web.json as "gameDir"; until then no match can start.`);
 const matches = createMatches({
-  root: ROOT, gameDir: GAME_DIR, onChange: () => broadcastState(),
+  root: ROOT, gameDir: GAME_DIR, audioDevice: process.env.RA2WEB_AUDIO_DEVICE ?? config.audioDevice, onChange: () => broadcastState(),
   // pause: every game of the match is frozen at the same instant (and released the same way), so none of them misses the others
   aiSeats: () => [...seats.values()].filter((s) => s.ai).map((s) => +s.info.seat),
   // a setting changes in every game of the match on the same frame

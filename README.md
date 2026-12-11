@@ -96,6 +96,7 @@ To build the release zip yourself: `powershell -ExecutionPolicy Bypass -File hos
 |---|---|---|
 | `gameDir` (`RA2WEB_GAME_DIR`) | the game folder | the Steam install |
 | `port` (`PORT`) | port of the host's page | 8787 |
+| `audioDevice` (`RA2WEB_AUDIO_DEVICE`) | the sound output device the games play on (part of its name); pick another unused one when a streaming program such as Sunshine listens to the default one | Steam Streaming Speakers |
 
 Environment variables only:
 
@@ -104,7 +105,6 @@ Environment variables only:
 | `RA2WEB_TUNNEL=0` | no public link | on when cloudflared is there |
 | `RA2WEB_ENCODER` | ffmpeg H.264 encoder to use | picked automatically |
 | `RA2WEB_BITRATE`, `RA2WEB_FPS` | default video bitrate and frame rate | `5M`, 60 |
-| `RA2WEB_AUDIO_DEVICE` | output device the games play their sound on | Steam Streaming Speakers |
 | `RA2WEB_AI_GRACE_SECONDS` | how long an abandoned seat waits before the computer plays it | 10 |
 | `RA2WEB_CODE_HOURS` | lifetime of a session code | 24 |
 | `RA2WEB_SHOW_GAMES=1` | keep the game windows visible on the host | hidden |

@@ -51,7 +51,7 @@ function setIniValue(lines, section, key, value) {
   return out;
 }
 
-export function createMatches({ root, gameDir, log = console.log, onChange = () => {}, freeze = async () => false, save = async () => false, hold = async () => false, option = async () => ({ ok: false }), ready = async () => false, aiSeats = () => [], basePort = 51234, width = 1280, height = 720 }) {
+export function createMatches({ root, gameDir, audioDevice, log = console.log, onChange = () => {}, freeze = async () => false, save = async () => false, hold = async () => false, option = async () => ({ ok: false }), ready = async () => false, aiSeats = () => [], basePort = 51234, width = 1280, height = 720 }) {
   const OWN_SEATS = path.join(root, '.seats'), SAVES = path.join(root, '.checkpoints');
   const game = (...p) => path.join(gameDir, ...p);
   // A seat's game folder is made of hard links to the game's files, and a hard link cannot leave its drive:
@@ -80,7 +80,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
   // A game that does not find it plays on the PC's default device instead: every game is then heard on the host's
   // speakers at once. Each seat's stream still carries only its own game. Asked at the start and before every match,
   // said once per change. An empty name means the default device is wanted.
-  const AUDIO_DEVICE = process.env.RA2WEB_AUDIO_DEVICE ?? 'Steam Streaming Speakers';
+  const AUDIO_DEVICE = audioDevice ?? 'Steam Streaming Speakers'; // "audioDevice" in ra2web.json, or RA2WEB_AUDIO_DEVICE
   let audioSaid = null;
   function checkAudio() {
     if (!AUDIO_DEVICE || process.platform !== 'win32') return Promise.resolve(true);
@@ -178,7 +178,8 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
     const players = (Array.isArray(q.players) ? q.players : []).slice(0, 8).map((p) => ({
       kind: p?.kind === 'ai' ? 'ai' : 'seat', computer: !!p?.computer, side: Number.isInteger(p?.side) ? p.side : -1, color: Number.isInteger(p?.color) ? p.color : -1,
       start: Number.isInteger(p?.start) ? p.start : -1, team: Number.isInteger(p?.team) && p.team >= 1 && p.team <= 4 ? p.team : 0, difficulty: [0, 1, 2].includes(p?.difficulty) ? p.difficulty : 0 }));
-    const asked = { map: map.id, mode, noPeek: !!q.noPeek, options: {}, players: players.map((p) => ({ ...p })) }; // as it was chosen ("random" still random), for the next setup
+    const size = SIZES.find(([w, h]) => `${w}x${h}` === q.size) || null; // one picture size for every seat of the match (none: each seat keeps its own)
+    const asked = { map: map.id, mode, noPeek: !!q.noPeek, size: size ? size.join('x') : '', options: {}, players: players.map((p) => ({ ...p })) }; // as it was chosen ("random" still random), for the next setup
     const seats = players.filter((p) => p.kind === 'seat');
     if (!seats.length) throw new Error('A match needs at least one seat.');
     if (players.length < 2) throw new Error('A match needs at least two players.');
@@ -201,7 +202,7 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
       options[o.id] = o.type === 'check' ? (typeof v === 'boolean' ? v : o.def) : (Number.isInteger(v) && v >= 0 && v < o.items.length ? v : o.def);
       if (forced === undefined && q.options?.[o.id] !== undefined) asked.options[o.id] = options[o.id];
     }
-    return { id: String(Math.floor(Math.random() * 2e9) + 1), map: map.id, mapName: map.name, mode, players: ordered, seats: seats.length, options, asked, live: {}, noPeek: !!q.noPeek, created: Date.now() };
+    return { id: String(Math.floor(Math.random() * 2e9) + 1), map: map.id, mapName: map.name, mode, players: ordered, seats: seats.length, size, options, asked, live: {}, noPeek: !!q.noPeek, created: Date.now() };
   }
 
   // ---- files of a plan ----
@@ -424,7 +425,9 @@ export function createMatches({ root, gameDir, log = console.log, onChange = () 
   }
   const start = (settings) => {
     if (!fs.existsSync(game('gamemd-spawn.exe'))) throw new Error(`The game was not found in "${gameDir}". Set "gameDir" in ra2web.json on the host.`);
-    return run(plan(settings));
+    const pl = plan(settings);
+    if (pl.size) { for (let n = 1; n <= pl.seats; n++) sizes[n] = pl.size; fs.writeFileSync(SIZE_FILE, JSON.stringify(sizes)); } // the games take it as they start; a seat can still change its own later
+    return run(pl);
   };
   async function rollback(id, index) {
     const pl = readJson(path.join(matchDir(id), 'match.json'));

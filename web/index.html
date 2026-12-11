@@ -118,10 +118,13 @@
   #mapList div:hover { background: var(--panel2); } #mapList div.on { background: #173a5e; color: #cfe5ff; }
   #mapView { position: relative; margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #000; min-height: 60px; }
   #mapView img { display: block; width: 100%; }
-  #mapView b { position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%; background: #000c; border: 2px solid #ffd84a; color: #ffd84a; font-size: 11px; display: grid; place-items: center; }
+  #mapView b { position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%; background: #000c; border: 2px solid #ffd84a; color: #ffd84a; font-size: 11px; display: grid; place-items: center; cursor: pointer; }
+  #mapView b:hover { transform: scale(1.2); }
+  #mapView b.has { width: 24px; height: 24px; margin: -12px 0 0 -12px; border-color: #fff; color: #fff; box-shadow: 0 0 0 1px #000; text-shadow: 0 0 3px #000, 0 0 3px #000; font-weight: 700; }
+  #mapView b.has.sel { box-shadow: 0 0 0 1px #000, 0 0 0 4px var(--accent); }
   #players { display: grid; gap: 6px; }
   #players .pl { display: grid; grid-template-columns: 22px minmax(120px, 2fr) minmax(90px, 1fr) minmax(90px, 1fr) 82px 62px 30px; gap: 6px; align-items: center; }
-  #players .pl > * { min-width: 0; width: 100%; } #players .pl span { color: var(--dim); text-align: right; }
+  #players .pl > * { min-width: 0; width: 100%; } #players .pl span { color: var(--dim); text-align: center; cursor: pointer; border-radius: 6px; line-height: 22px; } #players .pl span.sel { background: var(--accent); color: #04121f; font-weight: 700; }
   #players .head { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
   #options { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; }
   #live { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 16px; align-items: end; margin-bottom: 6px; } #live label { display: flex; gap: 7px; align-items: center; } #live label.sel { display: grid; gap: 3px; color: var(--dim); font-size: 12px; } #live select { color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
@@ -888,6 +891,7 @@ async function loadCatalog() {
   drawSetup();
 }
 const theMap = () => catalog.maps.find((x) => x.id === setup.map);
+let setupImg = null;
 function drawSetup() {
   const map = theMap();
   if (!map.modes.includes(setup.mode)) setup.mode = map.modes.includes('Battle') ? 'Battle' : map.modes[0];
@@ -899,13 +903,31 @@ function drawSetup() {
   $('mapList').replaceChildren(...list.slice(0, mapShown).map((x) => el('div', { textContent: x.name, className: x.id === setup.map ? 'on' : '', onclick: () => { setup.map = x.id; drawSetup(); } })),
     ...(list.length > mapShown ? [el('div', { textContent: `Show ${list.length - mapShown} more…`, style: 'color:var(--dim)', onclick: () => { mapShown += 200; drawSetup(); } })] : []));
   $('mapMode').replaceChildren(...options(map.modes.map((x) => [x, x]), setup.mode));
-  const view = $('mapView'); view.textContent = '';
-  if (map.preview) {
-    view.append(el('img', { src: `/api/preview?map=${encodeURIComponent(map.id)}&id=${encodeURIComponent(auth.identity)}&sig=${encodeURIComponent(auth.sig)}`, alt: '' }));
+  const view = $('mapView'); view.textContent = ''; view.style.aspectRatio = '';
+  if (!(setup.sel >= 0 && setup.sel < setup.players.length)) setup.sel = 0;
+  for (const p of setup.players) if (!(p.start < map.starts.length)) p.start = -1;
+  if (map.local?.length === 4) {
+    if (map.preview) { // the same picture element as long as the map stays: one made again with every change would flicker
+      if (setupImg?.dataset.map !== map.id) { setupImg = el('img', { src: `/api/preview?map=${encodeURIComponent(map.id)}&id=${encodeURIComponent(auth.identity)}&sig=${encodeURIComponent(auth.sig)}`, alt: '' }); setupImg.dataset.map = map.id; }
+      view.append(setupImg);
+    } else view.style.aspectRatio = `${map.local[2] * 2}/${map.local[3]}`; // a map without a picture: an empty field of the map's shape
     const W = map.size[2], [lx, ly, lw, lh] = map.local;
-    map.starts.forEach((p, i) => { // where each start position is on the preview picture
-      const x = ((p.x - p.y + W - 1) / 2 - lx) / lw, y = ((p.x + p.y - W - 1) / 2 - ly) / lh;
-      if (x > 0 && x < 1 && y > 0 && y < 1) view.append(el('b', { textContent: i + 1, style: `left:${x * 100}%;top:${y * 100}%` }));
+    map.starts.forEach((at, n) => { // where each start position is on the preview picture
+      const x = ((at.x - at.y + W - 1) / 2 - lx) / lw, y = ((at.x + at.y - W - 1) / 2 - ly) / lh;
+      const who = setup.players.findIndex((q) => q.start === n), p = setup.players[who];
+      const colour = p && catalog.colors.find((c) => c.index === p.color);
+      view.append(el('b', { textContent: p ? who + 1 : n + 1, className: p ? `has${who === setup.sel ? ' sel' : ''}` : '',
+        title: p ? `Start ${n + 1}: player ${who + 1}${p.team ? `, team ${'ABCD'[p.team - 1]}` : ''}. Click to free it.` : `Start ${n + 1}: free. Click to give it to player ${setup.sel + 1}.`,
+        style: `left:${Math.min(Math.max(x, 0.03), 0.97) * 100}%;top:${Math.min(Math.max(y, 0.05), 0.95) * 100}%${p ? `;background:${colour ? `rgb(${colour.rgb.join(',')})` : '#6b7785'}` : ''}`,
+        onclick: () => {
+          if (p) { p.start = -1; setup.sel = who; } // taken: free it, and its player is the one to place next
+          else {
+            setup.players[setup.sel].start = n;
+            const next = setup.players.findIndex((q, k) => k !== setup.sel && !(q.start >= 0)); // on to the next player without a start
+            if (next >= 0) setup.sel = next;
+          }
+          drawSetup();
+        } }));
     });
   }
   $('matchNote').textContent = `${map.name}${map.author ? ` by ${map.author}` : ''} · up to ${map.max} players`;
@@ -914,18 +936,21 @@ function drawSetup() {
   const kindOf = (p) => (p.kind === 'ai' ? `ai${p.difficulty || 0}` : p.computer ? 'comp' : 'seat');
   const sel = (list, value, set) => el('select', { onchange: (ev) => { set(ev.target.value); drawSetup(); } }, options(list, value));
   const rows = setup.players.map((p, i) => el('div', { className: 'pl' }, [
-    el('span', { textContent: i + 1 }),
+    el('span', { textContent: i + 1, className: i === setup.sel ? 'sel' : '', title: 'Mark this player, then click a start on the map', onclick: () => { setup.sel = i; drawSetup(); } }),
     sel(kinds, kindOf(p), (v) => { p.kind = v.startsWith('ai') ? 'ai' : 'seat'; p.computer = v === 'comp'; p.difficulty = v.startsWith('ai') ? +v.slice(2) : 0; }),
     sel([[-1, 'Random'], ...catalog.sides.map((x, n) => [n, x])], p.side ?? -1, (v) => { p.side = +v; }),
-    sel([[-1, 'Random'], ...catalog.colors.map((x) => [x.index, x.name])], p.color ?? -1, (v) => { p.color = +v; }),
-    sel([[-1, 'Random'], ...map.starts.map((_, n) => [n, `Start ${n + 1}`])], (p.start ?? -1) < map.starts.length ? p.start ?? -1 : -1, (v) => { p.start = +v; }),
+    sel([[-1, 'Random'], ...catalog.colors.map((x) => [x.index, x.name])], p.color ?? -1, (v) => { p.color = +v; if (p.color >= 0) for (const q of setup.players) if (q !== p && q.color === p.color) q.color = -1; }),
+    sel([[-1, 'Random'], ...map.starts.map((_, n) => [n, `Start ${n + 1}`])], (p.start ?? -1) < map.starts.length ? p.start ?? -1 : -1, (v) => { p.start = +v; setup.sel = i; if (p.start >= 0) for (const q of setup.players) if (q !== p && q.start === p.start) q.start = -1; }),
     sel(TEAMS.map((x, n) => [n, x]), p.team || 0, (v) => { p.team = +v; }),
-    el('button', { textContent: '×', title: 'Remove', disabled: setup.players.length <= 2, onclick: () => { setup.players.splice(i, 1); drawSetup(); } })]));
+    el('button', { textContent: '×', title: 'Remove', disabled: setup.players.length <= 2, onclick: () => { setup.players.splice(i, 1); setup.sel = 0; drawSetup(); } })]));
   $('players').replaceChildren(el('div', { className: 'pl head' }, ['', 'Who', 'Side', 'Colour', 'Start', 'Team', ''].map((x) => el('div', { textContent: x }))), ...rows);
   $('addPlayer').disabled = setup.players.length >= map.max;
   // options (a game mode fixes some of them)
   const forced = catalog.forced[setup.mode] || {};
-  $('options').replaceChildren(el('label', { title: 'Players see only their own seat and their team\'s until they are defeated' }, [el('input', { type: 'checkbox', checked: !!setup.noPeek, onchange: (ev) => { setup.noPeek = ev.target.checked; drawSetup(); } }), 'No peeking']), ...catalog.options.map((o) => {
+  const sizeNow = (catalog.sizes || []).some(([w, h]) => `${w}x${h}` === setup.size) ? setup.size : '';
+  $('options').replaceChildren(el('label', { className: 'sel', title: 'The picture size every seat starts with. A player can still change the size of their own seat during the match.' }, ['Picture size, all seats',
+    el('select', { onchange: (ev) => { setup.size = ev.target.value; drawSetup(); } }, options([['', 'As each seat had it'], ...(catalog.sizes || []).map(([w, h]) => [`${w}x${h}`, `${w} × ${h}`])], sizeNow))]),
+    el('label', { title: 'Players see only their own seat and their team\'s until they are defeated' }, [el('input', { type: 'checkbox', checked: !!setup.noPeek, onchange: (ev) => { setup.noPeek = ev.target.checked; drawSetup(); } }), 'No peeking']), ...catalog.options.map((o) => {
     const fixed = forced[o.id] !== undefined, v = fixed ? (o.type === 'check' ? /^(true|yes|1)$/i.test(forced[o.id]) : +forced[o.id]) : setup.options[o.id] ?? o.def;
     if (o.type === 'check') return el('label', { className: fixed ? 'forced' : '', title: fixed ? 'Fixed by the game mode' : '' }, [el('input', { type: 'checkbox', checked: v, disabled: fixed, onchange: (ev) => { setup.options[o.id] = ev.target.checked; drawSetup(); } }), o.text]);
     return el('label', { className: `sel${fixed ? ' forced' : ''}`, title: fixed ? 'Fixed by the game mode' : '' }, [o.text, el('select', { disabled: fixed, onchange: (ev) => { setup.options[o.id] = +ev.target.value; drawSetup(); } }, options(o.labels.map((x, n) => [n, x.replace(/^.*\\/, '').replace(/\.ini$/i, '')]), v))]);
@@ -940,7 +965,7 @@ $('mapMode').onchange = () => { setup.mode = $('mapMode').value; drawSetup(); };
 $('addPlayer').onclick = () => { setup.players.push({ kind: 'seat', computer: true }); drawSetup(); };
 $('launch').onclick = () => {
   if (state.match.current && !confirm('Start a new match? The match that is running now is closed (its checkpoints are kept).')) return;
-  send({ t: 'match', op: 'start', settings: { map: setup.map, mode: setup.mode, noPeek: !!setup.noPeek, options: setup.options, players: setup.players } });
+  send({ t: 'match', op: 'start', settings: { map: setup.map, mode: setup.mode, noPeek: !!setup.noPeek, size: setup.size || '', options: setup.options, players: setup.players } });
   $('launchNote').textContent = 'Starting…';
 };
 $('matchPanel').addEventListener('keydown', (ev) => ev.stopPropagation()); // typing in the panel is not for the game
